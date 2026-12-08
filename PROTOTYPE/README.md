@@ -2,7 +2,7 @@
 
 For setup and contributor onboarding, see the [repository README](../README.md). The [development plan](../GAME_BATO_DEVELOPMENT_PLAN.md) defines the current scope and roadmap.
 
-A 2D desktop stealth prototype. Trapped inside the Senate Hall at night, you need to recover four scattered document pages and reach the exit while a captor patrols the hallway.
+A 2D desktop stealth prototype. Escape the Senate Hall while a captor patrols the hallway. Recover all four scattered document pages for the Documents qualification.
 
 ## Install and launch
 
@@ -36,7 +36,7 @@ With Pygame already installed, run `python main.py`. Assets resolve from the scr
 | S | Skip the storyline |
 | WASD or arrows | Move in eight directions |
 | Either Shift while moving | Sprint for up to 4 seconds |
-| E near the exit | Exit with all four pages. Press twice to end an attempt with pages missing |
+| E near the exit | Start the escape animation with any document count |
 | Esc | Go back, pause or resume, or quit from the title screen |
 
 Touch each floating TOP SECRET folder to pick up a page, in any order. The exit is marked at the north end of the hallway. The upper west storage room opens onto the main hall through the blue threshold. If the guard catches you, Retry starts a fresh attempt directly in the hall. Selecting Senate Hall from the level map always opens the story, including on replay.
@@ -47,15 +47,17 @@ The WASD display follows the letter keys. The shoe drains counter-clockwise whil
 
 The captor's green cone shows where he can see. Yellow and `?` mean he has spotted you. Break line of sight before the 0.8-second suspicion timer ends to avoid a chase. Red and `!` indicate pursuit. The captor returns to patrol after three seconds without sight of you. Walls and solid furniture block the cone.
 
-Completion is stored in `data/progress.json` after the first PERFECT escape. A missing, unreadable, or malformed file starts with Senate Hall unlocked. Senate Hall stays replayable and Parking Lot displays Coming Soon after completion. The other three markers stay locked.
+Both kinds of successful escape clear Senate Hall and make Parking Lot available as Coming Soon. The results screen shows **PERFECT** for a 3/3 escape, **SUCCESS** for a 1/3 or 2/3 escape, and **FAILED** after capture. Only escape results enable Next. Press Enter or Space to skip the results reveal. Menu returns to level select and Retry starts a fresh attempt.
 
-The results screen shows Guard, Time, and Documents. **PERFECT** requires escaping without being caught, collecting all four required pages, and finishing in under 30 seconds of active gameplay. Pause, Bag, story, capture animation, and victory animation time are excluded. **INCOMPLETE** preserves the attempt's results and disables Next. Press Enter or Space to skip either reveal. Menu returns to level select, Retry starts a fresh attempt, and Next on a saved PERFECT result shows that Parking Lot is coming soon.
+The screen displays Guard, Time, and Documents independently, with the actual time and page count. Escaping earns the Guard point even after detection. The Time point requires under 30 seconds of active gameplay, and the Documents point requires all four pages. Pause, Bag, story, capture animation, and escape animation time are excluded.
+
+The local `data/progress.json` save tracks completion, PERFECT, fastest successful escape, best score, and most pages collected in a finished attempt. Legacy completion saves retain their PERFECT rating. Their best time stays unknown until a new escape. A missing, unreadable, or malformed save starts with Senate Hall playable.
 
 ## Project layout
 
 | Path | Purpose |
 | --- | --- |
-| `main.py` | Desktop entry point, scene manager, window scaling, and progress |
+| `main.py`, `progress.py` | Desktop entry point, scene manager, window scaling, and progress |
 | `assets.py` | Root-relative loading, sprite rectangles, direction mapping, and animation timing |
 | `menus.py` | Title, selection, story, pause, and bag scenes |
 | `gameplay.py` | Player and guard, collision, collectibles, camera, and exit |
@@ -72,7 +74,7 @@ The keycaps are drawn in Pygame. The shoe is extracted from `BUTTON MOCKUP.png` 
 
 The results screen uses the supplied Guard, Clock, and Folder PNGs in `UI/RESULTS/`, the existing victory sprites, and the logo and column artwork from `SUCCESS SCREEN.png`. The panel, buttons, rays, and check stamps are drawn in Pygame.
 
-Incomplete results use the caught character and monochrome icons in `UI/RESULTS/INCOMPLETE/`. Its logo and columns come from `INCOMPLETE SCREEN.png`. Passed qualifications use the same gold artwork as PERFECT.
+FAILED uses the caught character, logo, and columns from the existing artwork in `UI/RESULTS/INCOMPLETE/`. PERFECT and SUCCESS use the victory character and gold results panel. Missed qualifications use the supplied monochrome icons.
 
 ## Sprite layouts
 

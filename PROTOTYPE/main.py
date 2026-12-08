@@ -1,9 +1,5 @@
 """GAME BA'TO desktop entry point."""
-import json
 import os
-from pathlib import Path
-from tempfile import NamedTemporaryFile
-import warnings
 
 import pygame as pg
 
@@ -11,37 +7,10 @@ from assets import Art, GAME_TITLE, ROOT
 from gameplay import Hall, HEIGHT, WIDTH
 from hud import HUDArt
 from menus import Menu
+from progress import read_progress, write_progress
 from results import ResultsScene
 from results_art import ResultsArt
 from vision import Vision
-
-
-def read_progress(path):
-    try:
-        value = json.loads(path.read_text(encoding="utf-8"))
-        return isinstance(value, dict) and value.get("senate_hall_completed") is True
-    except (OSError, ValueError):
-        return False
-
-
-def write_progress(path):
-    temporary = None
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as file:
-            temporary = Path(file.name)
-            json.dump({"senate_hall_completed": True, "parking_lot": "coming_soon"}, file)
-        temporary.replace(path)
-        return True
-    except OSError as exc:
-        warnings.warn(f"Could not save progress: {exc}")
-        return False
-    finally:
-        if temporary:
-            try:
-                temporary.unlink(missing_ok=True)
-            except OSError as exc:
-                warnings.warn(f"Could not remove temporary save: {exc}")
 
 
 class App:
@@ -56,7 +25,7 @@ class App:
         self.results_art = {}
         self.vision = Vision(self.art)
         self.save_path = save_path if save_path is not None else ROOT / "data" / "progress.json"
-        self.completed = read_progress(self.save_path)
+        self.progress = self.saved_progress = read_progress(self.save_path)
         self.running = True
         self.result_input_until = 0
         self.show("landing")
@@ -69,15 +38,22 @@ class App:
         hall.hud.pressed = None
         self.scene = Menu(self, name, hall)
 
-    def complete(self, result):
-        if result.perfect_result and not self.completed:
-            self.completed = write_progress(self.save_path)
+    @property
+    def completed(self):
+        return self.progress.completed
+
+    def record_result(self, result):
+        self.progress = self.progress.record(result)
+        if self.progress != self.saved_progress and write_progress(self.save_path, self.progress):
+            self.saved_progress = self.progress
 
     def show_result(self, result):
-        perfect = result.perfect_result
-        if perfect not in self.results_art:
-            self.results_art[perfect] = ResultsArt(self.art, self.canvas.get_size(), incomplete=not perfect)
-        self.scene = ResultsScene(self, result, self.results_art[perfect])
+        if result.result_type is None:
+            raise ValueError("A results screen needs an escape or capture.")
+        captured = result.captured
+        if captured not in self.results_art:
+            self.results_art[captured] = ResultsArt(self.art, self.canvas.get_size(), captured=captured)
+        self.scene = ResultsScene(self, result, self.results_art[captured])
 
     def leave_result(self, destination):
         self.show(destination)

@@ -177,7 +177,6 @@ class Hall:
         self.result = None
         self.message = ""
         self.message_time = 0
-        self.exit_confirmation_until = 0
         self.effect = None
         self.outcome = None
         self.paused = False
@@ -219,14 +218,6 @@ class Hall:
     def interact(self):
         if not self.near_exit or self.paused or self.outcome:
             return
-        remaining = len(data.PAGES) - len(self.pages)
-        if remaining and self.elapsed >= self.exit_confirmation_until:
-            noun = "page" if remaining == 1 else "pages"
-            self.message = (f"{remaining} {noun} remaining. Keep searching,\n"
-                            "or press E again to end the attempt.")
-            self.message_time = 4
-            self.exit_confirmation_until = self.elapsed + self.message_time
-            return
         self.finish_attempt(was_caught=False)
 
     def finish_attempt(self, was_caught):
@@ -239,13 +230,10 @@ class Hall:
             self.guard.state = "caught"
             self.player.animate("caught", 0)
             self.guard.animate("guard_caught", 0)
-        elif self.result.perfect_result:
+        else:
             self.outcome = "victory"
             self.player.animate("victory", 0)
-            self.app.complete(self.result)
-        else:
-            self.outcome = "incomplete"
-            self.app.show_result(self.result)
+        self.app.record_result(self.result)
 
     def handle(self, event, point):
         if self.outcome:
@@ -259,7 +247,7 @@ class Hall:
             self.interact()
 
     def update(self, dt, keys=None, *, count_time=True):
-        if self.paused or self.outcome == "incomplete":
+        if self.paused:
             return
         self.hud.folder.update(dt)
         if self.outcome:
@@ -298,8 +286,6 @@ class Hall:
             self.player.animate("alternate_run" if running else "walk", dt, vector)
         else:
             self.player.animate("idle", dt)
-        if not self.near_exit:
-            self.exit_confirmation_until = 0
         self.camera = self.camera.lerp(self.camera_target(), 1 - math.exp(-8 * dt))
         self.guard.update(dt, self.player.position, self.solids)
         player_rect = body(self.player.position)
@@ -333,7 +319,7 @@ class Hall:
         exit_point = self.project(data.EXIT)
         if self.door:
             screen.blit(self.door, self.door.get_rect(midbottom=exit_point))
-        color = "#9ce4ad" if len(self.pages) == len(data.PAGES) else AMBER
+        color = "#9ce4ad"
         sign = pg.Rect(0, 0, 54, 24)
         sign.midbottom = (exit_point[0], exit_point[1] - 10)
         pg.draw.rect(screen, INK, sign, border_radius=6)

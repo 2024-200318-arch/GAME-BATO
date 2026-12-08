@@ -2,7 +2,7 @@
 
 GAME BA'TO is a single-player 2D cartoon stealth and escape game built with Python and Pygame for collaborative academic development. It blends top-down adventure, puzzle-solving, comedy, and fictional political satire. The project is a work in progress.
 
-Trapped in the Senate Hall at night, the protagonist must recover four TOP SECRET pages while a captor searches the corridors. Watch the vision cone, use furniture for cover, and save your sprint for a clear route to the exit.
+Trapped in the Senate Hall at night, the protagonist can recover four TOP SECRET pages while a captor searches the corridors. Watch the vision cone, use furniture for cover, and save your sprint for a clear route to the exit.
 
 ![Senate Hall gameplay](docs/gameplay.png)
 
@@ -51,9 +51,17 @@ You can run the game from another working directory by passing the path to `PROT
 | Review documents | Click the bag icon |
 | Skip result reveals | Enter or Space |
 
-Collect the four folders in any order. The TOP SECRET indicator fills as pages are collected. Press E at the exit. With pages missing, a second E press confirms an incomplete escape. Sprint lasts up to four seconds, and cooldown matches the amount used. Green, yellow, and red vision cones indicate patrol, suspicion, and pursuit.
+Collect folders in any order. The TOP SECRET indicator fills as pages are collected. Press E once near the exit to start the escape animation at any document count. Sprint lasts up to four seconds, and cooldown matches the amount used. Green, yellow, and red vision cones indicate patrol, suspicion, and pursuit.
 
-**PERFECT** requires all four pages, avoiding capture, and reaching the exit in under 30 seconds of active gameplay. Getting caught, leaving early, or taking 30 seconds or longer gives **INCOMPLETE**. Pause and Bag freeze the active timer. After a PERFECT result, Next marks Parking Lot as Coming Soon. Retry starts a fresh attempt.
+The results screen scores Guard, Time, and Documents independently. Escaping earns the Guard point even after a chase. Finishing under 30 seconds of active gameplay earns the Time point, and collecting all four pages earns the Documents point. Pause and Bag freeze the active timer.
+
+| Result | When it appears | Progression |
+| --- | --- | --- |
+| **PERFECT** | Escape with all three points | Next is available |
+| **SUCCESS** | Escape with one or two points | Next is available |
+| **FAILED** | The captor catches you | Menu and Retry are available |
+
+Next shows Parking Lot as **Coming Soon** after either kind of escape. Retry starts a fresh attempt.
 
 | Level | Status |
 | --- | --- |
@@ -63,13 +71,13 @@ Collect the four folders in any order. The TOP SECRET indicator fills as pages a
 | Committee Wing | Planned |
 | Service Exit | Planned |
 
-Your local progress is saved in `PROTOTYPE/data/progress.json`. It starts empty on a fresh clone. Retry never erases a saved PERFECT clear.
+Your local save in `PROTOTYPE/data/progress.json` tracks level completion, PERFECT, fastest successful escape, best score, and most pages collected in a finished attempt. Later runs preserve your previous records. Older saves keep their completion and PERFECT status. Their fastest time is recorded on the next successful escape.
 
 ## Project layout
 
 | Path | Purpose |
 | --- | --- |
-| `PROTOTYPE/main.py` | Entry point, window, scene transitions, and save handling |
+| `PROTOTYPE/main.py`, `progress.py` | Entry point, window, scene transitions, and save handling |
 | `PROTOTYPE/gameplay.py`, `level_data.py`, `vision.py`, `sprint.py` | Movement, collision, level setup, guard behavior, and sprint |
 | `PROTOTYPE/assets.py` | Asset loading, sprite slicing, and animation timing |
 | `PROTOTYPE/hud.py`, `controls_hud.py`, `menus.py`, `results*.py` | Interface, overlays, and result displays |

@@ -6,12 +6,12 @@ The public GitHub project is `GAME-BATO`, with `main` as its primary branch. See
 
 ## Level flow
 
-Start → Level Select → Senate Hall story → Gameplay → Collect four documents → Exit → PERFECT or INCOMPLETE → Retry or Level Select. Captor contact freezes the run, plays the caught animation, and opens INCOMPLETE.
+Start → Level Select → Senate Hall story → Gameplay → Use the exit → Escape animation → PERFECT or SUCCESS → Next, Retry, or Level Select. Players can collect up to four documents before using the exit. Captor contact freezes the run, plays the caught animation, and opens FAILED.
 
 | Level | Scope |
 | --- | --- |
 | Senate Hall | Playable first-level prototype |
-| Parking Lot | Next playable level. The blueprint is present and the level is marked Coming Soon after a PERFECT clear |
+| Parking Lot | Next playable level. The blueprint is present and the level is marked Coming Soon after any successful escape |
 | Records Archive | Reserved |
 | Committee Wing | Reserved |
 | Service Exit | Reserved |
@@ -24,9 +24,9 @@ Start → Level Select → Senate Hall story → Gameplay → Collect four docum
 - [x] The player-following camera keeps world objects, collectibles, and guard vision aligned.
 - [x] The captor idles, patrols, grows suspicious, chases, catches, and returns to patrol. Green, yellow, and red cones use configurable angle, distance, and timers. Collision geometry obstructs sight.
 - [x] Four unique TOP SECRET pickups use stable IDs and positions. Pickup feedback, the bottom-up HUD fill, and the Bag view reflect the current document set. The file is ready when all four pages are held.
-- [x] The exit accepts a complete file. A second confirmation allows an incomplete attempt to end. PERFECT requires four pages, avoiding capture, and under 30 seconds of active gameplay.
-- [x] Pause and Bag freeze gameplay. Retry resets player, guard, timer, sprint, and documents. A PERFECT clear persists locally and remains saved after failed replays.
-- [x] The automated suite exercises movement, collision, vision, sprint, pickup and camera alignment, pause, resize, both result screens, save behavior, and a complete route under active patrol.
+- [x] One E press near the exit starts the escape animation with any document count from 0/4 to 4/4. Results evaluate Guard, Time, and Documents independently. An escape with all three points earns PERFECT. Other escapes earn SUCCESS. Capture earns FAILED.
+- [x] Pause and Bag freeze gameplay. Retry resets player, guard, timer, sprint, and documents. Any escape clears Senate Hall and opens progression. The local save preserves PERFECT, the fastest successful escape, best score, and most pages collected.
+- [x] The automated suite exercises movement, collision, vision, sprint, pickup and camera alignment, pause, resize, all three results, save behavior, and a complete route under active patrol.
 
 ## Partial and planned work
 
