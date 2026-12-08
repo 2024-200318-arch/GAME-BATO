@@ -1,0 +1,99 @@
+# GAME BA'TO
+
+GAME BA'TO is a single-player 2D cartoon stealth and escape game built with Python and Pygame for collaborative academic development. It blends top-down adventure, puzzle-solving, comedy, and fictional political satire. The project is a work in progress.
+
+Trapped in the Senate Hall at night, the protagonist must recover four TOP SECRET pages while a captor searches the corridors. Watch the vision cone, use furniture for cover, and save your sprint for a clear route to the exit.
+
+![Senate Hall gameplay](docs/gameplay.png)
+
+## Install and run
+
+Install Git and Python 3.13. Development uses Python 3.13.17 and the repository pins Pygame 2.6.1. The game needs a desktop display for interactive play. The automated checks can run without one.
+
+Use the clone commands once the public repository is published. If you already have the project files, open their root directory and start with the virtual-environment step.
+
+### Windows PowerShell
+
+```powershell
+git clone https://github.com/2024-200318-arch/GAME-BATO.git
+cd GAME-BATO
+
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r PROTOTYPE/requirements.txt
+.\.venv\Scripts\python.exe PROTOTYPE/main.py
+```
+
+### macOS
+
+```sh
+git clone https://github.com/2024-200318-arch/GAME-BATO.git
+cd GAME-BATO
+
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r PROTOTYPE/requirements.txt
+python PROTOTYPE/main.py
+```
+
+You can run the game from another working directory by passing the path to `PROTOTYPE/main.py`. Asset paths are relative to the game source.
+
+## Play Senate Hall
+
+| Action | Control |
+| --- | --- |
+| Navigate or move | WASD or arrow keys in gameplay. Arrow keys in menus |
+| Move diagonally | Hold two perpendicular directions |
+| Sprint | Hold either Shift while moving |
+| Use the exit | E near the exit |
+| Pause, resume, or go back | Escape |
+| Confirm a menu choice | Enter, Space, or click |
+| Skip the story | S |
+| Review documents | Click the bag icon |
+| Skip result reveals | Enter or Space |
+
+Collect the four folders in any order. The TOP SECRET indicator fills as pages are collected. Press E at the exit. With pages missing, a second E press confirms an incomplete escape. Sprint lasts up to four seconds, and cooldown matches the amount used. Green, yellow, and red vision cones indicate patrol, suspicion, and pursuit.
+
+**PERFECT** requires all four pages, avoiding capture, and reaching the exit in under 30 seconds of active gameplay. Getting caught, leaving early, or taking 30 seconds or longer gives **INCOMPLETE**. Pause and Bag freeze the active timer. After a PERFECT result, Next marks Parking Lot as Coming Soon. Retry starts a fresh attempt.
+
+| Level | Status |
+| --- | --- |
+| Senate Hall | Playable and replayable |
+| Parking Lot | Planned next. Its blueprint is included |
+| Records Archive | Planned |
+| Committee Wing | Planned |
+| Service Exit | Planned |
+
+Your local progress is saved in `PROTOTYPE/data/progress.json`. It starts empty on a fresh clone. Retry never erases a saved PERFECT clear.
+
+## Project layout
+
+| Path | Purpose |
+| --- | --- |
+| `PROTOTYPE/main.py` | Entry point, window, scene transitions, and save handling |
+| `PROTOTYPE/gameplay.py`, `level_data.py`, `vision.py`, `sprint.py` | Movement, collision, level setup, guard behavior, and sprint |
+| `PROTOTYPE/assets.py` | Asset loading, sprite slicing, and animation timing |
+| `PROTOTYPE/hud.py`, `controls_hud.py`, `menus.py`, `results*.py` | Interface, overlays, and result displays |
+| `PROTOTYPE/MAIN CHARACTER/`, `CAPTORS/`, `ENVIRONMENT/`, `UI/` | Runtime PNG artwork |
+| `PROTOTYPE/requirements.txt`, `verify.py` | Pinned dependency and automated checks |
+| `.github/workflows/verify.yml` | Headless Windows and macOS verification |
+| `docs/archive/` | Superseded development notes |
+
+See the [prototype reference](PROTOTYPE/README.md) for sprite sheets and asset mappings.
+
+## Test and contribute
+
+With the dependency installed, run `python PROTOTYPE/verify.py` from the repository root. It uses a temporary save and SDL's dummy display by default. Test display or input changes in a desktop window too.
+
+Start from current `main`, work on a feature branch, and open a pull request for a teammate to review. See the [contribution guide](CONTRIBUTING.md), [development plan](GAME_BATO_DEVELOPMENT_PLAN.md), and [assistant instructions](AGENTS.md).
+
+## Limitations and troubleshooting
+
+- The title, level map, and comic use temporary layouts. Background warnings for the optional title, map, comic, and standalone door PNGs are expected.
+- Senate Hall is the playable level. The other level markers are placeholders.
+- The current build has no audio system. Character animations use four sprite directions, including side poses for diagonal movement.
+- If Pygame cannot be imported, install from the pinned requirements using the same Python interpreter you use to launch the game. On Windows, invoking `.\.venv\Scripts\python.exe` directly also avoids PowerShell activation restrictions.
+- If menus work in tests but no window appears when playing, unset `SDL_VIDEODRIVER=dummy` for the interactive launch.
+
+## Artwork and use
+
+The runtime uses the team's supplied character, environment, vision, and UI artwork, including derived sprites and a transparent collectible. Keep source images intact. Confirm the origin and public redistribution rights of new contributions. Public visibility allows people to view and clone the repository. Permission to reuse or redistribute the game or its artwork beyond that requires authorization from the rights holders.

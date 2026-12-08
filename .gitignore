@@ -1,0 +1,42 @@
+# Python environments, bytecode and test output
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage*
+htmlcov/
+
+# Local editor and operating system files
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+__MACOSX/
+
+# Build output and scratch files
+build/
+dist/
+*.spec
+*.log
+*.tmp
+*.bak
+
+# Credentials and local configuration
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.pfx
+*.p12
+.aws/
+.codex/
+
+# Local game saves and interrupted save writes
+save.json
+**/data/progress.json
+/PROTOTYPE/data/tmp*
