@@ -10,7 +10,7 @@ Trapped in the Senate Hall at night, the protagonist must recover four TOP SECRE
 
 Install Git and Python 3.13. Development uses Python 3.13.17 and the repository pins Pygame 2.6.1. The game needs a desktop display for interactive play. The automated checks can run without one.
 
-Use the clone commands once the public repository is published. If you already have the project files, open their root directory and start with the virtual-environment step.
+Clone the [public GAME-BATO repository](https://github.com/2024-200318-arch/GAME-BATO). If you already have the project files, open their root directory and start with the virtual-environment step.
 
 ### Windows PowerShell
 
@@ -96,4 +96,4 @@ Start from current `main`, work on a feature branch, and open a pull request for
 
 ## Artwork and use
 
-The runtime uses the team's supplied character, environment, vision, and UI artwork, including derived sprites and a transparent collectible. Keep source images intact. Confirm the origin and public redistribution rights of new contributions. Public visibility allows people to view and clone the repository. Permission to reuse or redistribute the game or its artwork beyond that requires authorization from the rights holders.
+The runtime uses the team's supplied character, environment, vision, and UI artwork, including derived sprites and a transparent collectible. The project owner cleared the current runtime PNGs for this public repository. Keep source images intact and confirm the origin and public redistribution rights of new contributions. Permission to reuse or redistribute the game or its artwork beyond this repository requires authorization from the rights holders.

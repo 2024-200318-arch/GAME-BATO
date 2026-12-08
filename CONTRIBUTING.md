@@ -4,7 +4,7 @@ Set up the game using the [Windows or macOS instructions](README.md#install-and-
 
 ## Access and accounts
 
-The planned repository is [2024-200318-arch/GAME-BATO](https://github.com/2024-200318-arch/GAME-BATO). As soon as it is public, anyone can clone it. To push directly, ask the owner to invite your GitHub username. Accept the invitation while signed into that account. Contributors without write access can fork the repository and open pull requests from their forks.
+[2024-200318-arch/GAME-BATO](https://github.com/2024-200318-arch/GAME-BATO) is public and anyone can clone it. To push directly, ask the owner to invite your GitHub username. Accept the invitation while signed into that account. Contributors without write access can fork the repository and open pull requests from their forks.
 
 Repository owners can invite teammates through **Settings → Collaborators → Add people**. Assign access only to actual teammates who need it. Keep `main` protected where available and require a pull request, one approval, and the Windows and macOS Pygame checks before merging. Force pushes and deletion of `main` should be disabled.
 
