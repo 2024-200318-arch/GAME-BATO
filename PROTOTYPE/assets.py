@@ -9,6 +9,12 @@ GAME_TITLE = "GAME BA'TO"
 DIRECTIONS = ("down", "left", "right", "up")
 # Diagonal movement uses the left or right pose on these four-view sheets.
 MAP = "ENVIRONMENT/SENATE HALLWAY/Cartoon Senate Hallway Game Map.png"
+REVISED_MAP = "ENVIRONMENT/SENATE HALLWAY/Senate_Hallway_Revised.png"
+PLAYABLE_MAP = "ENVIRONMENT/SENATE HALLWAY/Senate_Hallway_Playable.png"
+ROOM_DOORS = {
+    -1: "ENVIRONMENT/SENATE HALLWAY/Door_West.png",
+    1: "ENVIRONMENT/SENATE HALLWAY/Door_East.png",
+}
 PARKING = "ENVIRONMENT/SENATE PARKING HALL/Senate Parking Garage Blueprint.png"
 START = "LANDING PAGE/START OF THE GAME.png"
 LEVEL = "LANDING PAGE/LEVEL.png"
@@ -31,7 +37,7 @@ class Art:
         self.images = {}
         self.clips = {}
         self.scales = {}
-        for name in (MAP, PARKING, START, LEVEL, STORY, DOOR, PAGE):
+        for name in (MAP, PARKING, START, LEVEL, STORY, PAGE):
             self.load(name)
         player = "MAIN CHARACTER"
         guard = "CAPTORS"
