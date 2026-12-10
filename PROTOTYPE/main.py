@@ -4,6 +4,7 @@ import os
 import pygame as pg
 
 from assets import Art, GAME_TITLE, ROOT
+from audio import SoundEffects
 from gameplay import Hall, HEIGHT, WIDTH
 from hud import HUDArt
 from menus import Menu
@@ -21,6 +22,7 @@ class App:
         pg.display.set_caption(GAME_TITLE)
         self.canvas = pg.Surface((WIDTH, HEIGHT)).convert()
         self.art = Art()
+        self.audio = SoundEffects()
         self.hud_art = HUDArt(self.art)
         self.results_art = {}
         self.vision = Vision(self.art)
@@ -31,9 +33,11 @@ class App:
         self.show("landing")
 
     def show(self, name):
+        self.audio.stop()
         self.scene = Hall(self) if name == "gameplay" else Menu(self, name)
 
     def pause(self, hall, name="pause"):
+        self.audio.stop()
         hall.paused = True
         hall.hud.pressed = None
         self.scene = Menu(self, name, hall)
@@ -75,6 +79,10 @@ class App:
     def handle(self, event):
         if event.type == pg.QUIT:
             self.running = False
+            return
+        if event.type == pg.KEYDOWN and event.key == pg.K_m:
+            if not getattr(event, "repeat", False):
+                self.audio.toggle_mute()
             return
         if event.type in (pg.KEYDOWN, pg.MOUSEBUTTONDOWN, pg.MOUSEBUTTONUP):
             if pg.time.get_ticks() < self.result_input_until:

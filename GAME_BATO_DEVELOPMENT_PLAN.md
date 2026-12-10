@@ -23,6 +23,7 @@ Start → Level Select → Senate Hall story → Gameplay → Use the exit → E
 - [x] Idle, walking, running, caught, and victory sprites are loaded and animated. Existing cardinal views supply the diagonal fallback poses.
 - [x] The player-following camera keeps world objects, collectibles, and guard vision aligned.
 - [x] The captor idles, patrols, grows suspicious, chases, catches, and returns to patrol. Green, yellow, and red cones use configurable angle, distance, and timers. Collision geometry obstructs sight.
+- [x] Moving sprints emit positional noise. Captors pause, investigate the last audible step, and rejoin their patrol unless visual confirmation starts a chase. Walls and closed doors attenuate sound. Muting the footstep and captor cues leaves detection enabled.
 - [x] Four unique TOP SECRET pickups use stable IDs and positions. Pickup feedback, the bottom-up HUD fill, and the Bag view reflect the current document set. The file is ready when all four pages are held.
 - [x] One E press near the exit starts the escape animation with any document count from 0/4 to 4/4. Results evaluate Guard, Time, and Documents independently. An escape with all three points earns PERFECT. Other escapes earn SUCCESS. Capture earns FAILED.
 - [x] Pause and Bag freeze gameplay. Retry resets player, guard, timer, sprint, and documents. Any escape clears Senate Hall and opens progression. The local save preserves PERFECT, the fastest successful escape, best score, and most pages collected.
@@ -43,7 +44,7 @@ The four document IDs now lead to West Storage, Records Archive, Administrative 
 - [ ] Manual review of animation alignment, camera feel, and UI readability across supported desktops remains.
 - [ ] Verify graphical play on macOS, including a clean install and a full keyboard and mouse pass.
 - [ ] Build and verify Parking Lot gameplay, then develop the three reserved levels.
-- [ ] Add music and sound effects once cleared assets and audio requirements are available.
+- [ ] Add background music and scene transitions for it once tracks are available.
 
 ## Team backlog
 
@@ -56,7 +57,7 @@ Use one issue per deliverable, search existing issues first, and put acceptance 
 | Medium | UI and assets | **Replace temporary title, level-map, and story layouts.** Integrate approved art and verify click hitboxes, keyboard navigation, and readability across supported sizes. |
 | Medium | Player and captor | **Review directional animation alignment.** Verify cardinal and diagonal fallbacks, world-depth sorting, frame anchors, and pause and retry transitions. |
 | Medium | Mission system | **Exercise edge cases for level objectives.** Verify duplicate pickups, failed replays, save fallback, and progression from the next level once it exists. Extend automated coverage for newly introduced behavior. |
-| Low | Audio | **Design a first audio pass.** Source cleared sound effects and music, and make a build usable with or without an audio device. |
+| Low | Audio | **Add background music.** Use the existing mute control and preserve silent gameplay on devices without an audio output. |
 | Low | Project integration | **Plan Records Archive, Committee Wing, and Service Exit.** Define an approved map and objective for each before starting implementation. |
 
 ## Asset and release practice

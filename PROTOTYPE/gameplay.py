@@ -5,13 +5,14 @@ import pygame as pg
 
 from assets import PAGE, PLAYABLE_MAP, ROOM_DOORS, fitted
 from hall_art import hall_layers
+from hearing import FootstepCadence, transmission
 from hud import GameplayHUD
 import level_data as data
 from level_result import LevelResult
 from navigation import GRID_STEP, NavigationGrid, advance, body
 from room_doors import RoomDoor, door_frames
 from sprint import SprintController, SprintState
-from vision import can_see, heading
+from vision import DIRECTIONS, can_see, heading
 
 WIDTH, HEIGHT = 960, 640
 VIEW = pg.Rect(0, 0, WIDTH, HEIGHT)
@@ -61,6 +62,13 @@ class Guard(Actor):
         self.timer = .8
         self.suspicion = 0
         self.previous_state = "idle"
+        self.hearing_radius = data.HEARING_RADIUS
+        self.last_heard = None
+        self.sound_sample = None
+        self.investigation_remaining = 0.0
+        self.hearing_reaction = 0.0
+        self.investigating = False
+        self.scan_remaining = .45
         self.lost = 0
         self.index = 0
         self.next_dot = data.PATROL_SEGMENTS[0].index(data.GUARD_SPAWN) + 1
@@ -144,30 +152,96 @@ class Guard(Actor):
                 return
             dt -= travel_time
 
-    def update(self, dt, player, solids, doors=()):
+    def hear_noise(self, noises, walls, doors):
+        for point in reversed(noises):
+            distance = self.position.distance_to(point)
+            if distance > self.hearing_radius:
+                continue
+            gain = transmission(self.position, point, walls, doors)
+            self.sound_sample = point, gain
+            if distance > self.hearing_radius * gain:
+                continue
+            if self.state != "suspicious":
+                self.previous_state = self.state
+                self.state = "suspicious"
+            if self.investigation_remaining == 0:
+                self.hearing_reaction = data.HEARING_REACTION_SECONDS
+            if self.last_heard != point:
+                self.route_target = None
+                self.scan_remaining = .45
+            self.investigating = True
+            self.last_heard = pg.Vector2(point)
+            self.investigation_remaining = data.INVESTIGATION_SECONDS
+            direction = self.last_heard - self.position
+            if direction.length_squared():
+                self.vision_heading = heading(direction)
+            if self.hearing_reaction > 0:
+                self.animate("guard_alert", 0, direction)
+            return True
+        return False
+
+    def investigate(self, dt, blockers):
+        wait = min(dt, self.hearing_reaction)
+        self.hearing_reaction -= wait
+        if wait:
+            self.animate("guard_alert", wait)
+        dt -= wait
+        if dt <= 0:
+            return
+        if self.position.distance_squared_to(self.last_heard) > .0001:
+            self.follow(self.last_heard, data.INVESTIGATION_SPEED, dt, blockers, "guard_walk")
+            return
+        self.scan_remaining -= dt
+        if self.scan_remaining <= 0:
+            self.scan_remaining = .45
+            self.vision_heading = (self.vision_heading + 45) % 360
+        self.animate("guard_idle", dt, DIRECTIONS[self.vision_heading])
+
+    def update(self, dt, player, solids, doors=(), *, noises=(), walls=()):
         if self.navigation is None or self.navigation.solids is not solids:
             self.navigation = NavigationGrid(data.SIZE, solids)
             self.route_target = None
         blockers = solids + doors
         visible = can_see(self.position, self.vision_heading, player, blockers)
+        fresh_turn = self.investigation_remaining <= 0
+        heard = (self.state in ("idle", "patrol", "return", "suspicious")
+                 and self.hear_noise(noises, walls, doors))
         if visible and self.state in ("idle", "patrol", "return"):
             self.previous_state = self.state
             self.state = "suspicious"
-            self.suspicion = data.SUSPICION_SECONDS
-            self.animate("guard_alert", 0)
-            return
         if self.state == "suspicious":
+            if not heard:
+                self.investigation_remaining = max(0.0, self.investigation_remaining - dt)
             if visible:
-                self.suspicion = max(0, self.suspicion - dt)
-                self.animate("guard_alert", dt)
-                if self.suspicion == 0:
-                    self.state, self.lost = "chase", 0
-                    self.last_seen = player.copy()
-                    self.route_target = None
-                    self.animate("guard_run", 0)
+                if not self.suspicion:
+                    self.suspicion = data.SUSPICION_SECONDS
+                    self.animate("guard_alert", 0)
+                else:
+                    self.suspicion = max(0, self.suspicion - dt)
+                    self.animate("guard_alert", dt)
+                    if self.suspicion == 0:
+                        self.state, self.lost = "chase", 0
+                        self.investigation_remaining = 0.0
+                        self.investigating = False
+                        self.last_seen = player.copy()
+                        self.route_target = None
+                        self.animate("guard_run", 0)
                 return
-            self.state = self.previous_state
+
             self.suspicion = 0
+            if self.investigation_remaining > 0:
+                # The noise was emitted at the player's new feet position, at
+                # the end of this movement step. Count the reaction from there.
+                if heard and fresh_turn:
+                    return
+                self.investigate(dt, blockers)
+                return
+            if self.investigating:
+                self.investigating = False
+                self.state = "return"
+                self.route_to_patrol()
+            else:
+                self.state = self.previous_state
         if self.state == "chase":
             if visible:
                 self.last_seen = player.copy()
@@ -206,7 +280,8 @@ class Hall:
     def __init__(self, app, collected_ids=()):
         self.app = app
         self.player = Actor(data.SPAWN)
-        self.solids = tuple(map(pg.Rect, data.WALLS + data.FURNITURE))
+        self.walls = tuple(map(pg.Rect, data.WALLS))
+        self.solids = self.walls + tuple(map(pg.Rect, data.FURNITURE))
         self.navigation = NavigationGrid(data.SIZE, self.solids)
         self.guard = Guard(self.navigation)
         frames = {side: door_frames(app.art.load(asset)) for side, asset in ROOM_DOORS.items()}
@@ -216,6 +291,11 @@ class Hall:
         self.pages = set(data.PAGES).intersection(collected_ids)
         self.hud = GameplayHUD(app.hud_art, WIDTH, HEIGHT, data.PAGES, self.pages)
         self.sprint = SprintController()
+        self.sprint_steps = FootstepCadence(data.SPRINT_NOISE_INTERVAL)
+        self.walk_steps = FootstepCadence(data.WALK_FOOTSTEP_INTERVAL)
+        self.noises = ()
+        self.noise_waves = []
+        self.noise_surface = None
         self.active_milliseconds = 0
         self.result = None
         self.message = ""
@@ -317,7 +397,8 @@ class Hall:
             int(keys[pg.K_d] or keys[pg.K_RIGHT]) - int(keys[pg.K_a] or keys[pg.K_LEFT]),
             int(keys[pg.K_s] or keys[pg.K_DOWN]) - int(keys[pg.K_w] or keys[pg.K_UP]),
         )
-        sprint_time = 0.0
+        sprint_time = walking_time_moved = 0.0
+        sprint_position = None
         if vector.length_squared():
             direction = vector.normalize()
             requested = keys[pg.K_LSHIFT] or keys[pg.K_RSHIFT]
@@ -327,9 +408,15 @@ class Hall:
                 advance(self.player.position, direction * data.RUN_SPEED * sprint_time, solids)
                 if self.player.position == before:
                     sprint_time = 0.0
+                else:
+                    sprint_position = tuple(self.player.position)
             walking_time = dt - sprint_time
             if walking_time:
+                before = self.player.position.copy()
                 advance(self.player.position, direction * data.WALK_SPEED * walking_time, solids)
+                if self.player.position != before:
+                    walking_time_moved = walking_time
+        self.update_footsteps(dt, sprint_time, sprint_position, walking_time_moved)
         self.sprint.update(dt, sprint_time)
         self.hud.controls.update(dt, keys, self.sprint.state)
         if vector.length_squared():
@@ -338,7 +425,15 @@ class Hall:
         else:
             self.player.animate("idle", dt)
         self.camera = self.camera.lerp(self.camera_target(), 1 - math.exp(-8 * dt))
-        self.guard.update(dt, self.player.position, self.solids, doors)
+        previous_state = self.guard.state
+        self.guard.update(dt, self.player.position, self.solids, doors, noises=self.noises, walls=self.walls)
+        if self.guard.state != previous_state:
+            if self.guard.state == "suspicious":
+                self.app.audio.play("captor_suspicious")
+            elif self.guard.state == "chase":
+                self.app.audio.play("captor_alert")
+            elif previous_state == "chase":
+                self.app.audio.play("captor_lost_player")
         player_rect = body(self.player.position)
         if player_rect.colliderect(body(self.guard.position)):
             self.finish_attempt(was_caught=True)
@@ -350,6 +445,53 @@ class Hall:
                 self.message = "Document recovered"
                 self.message_time = 1.2
         self.hud.folder.set_collection(self.pages)
+
+    def update_footsteps(self, dt, sprint_time, sprint_position, walking_time):
+        self.noises = ()
+        if self.sprint_steps.step(sprint_time):
+            self.noises = (sprint_position,)
+            self.app.audio.play("footstep_sprint")
+        if self.walk_steps.step(walking_time if not sprint_time else 0):
+            self.app.audio.play("footstep_wood")
+        self.noise_waves = [(point, age + dt) for point, age in self.noise_waves
+                            if age + dt < data.NOISE_WAVE_SECONDS]
+        if data.SHOW_NOISE_WAVES:
+            self.noise_waves.extend((point, 0.0) for point in self.noises)
+
+    def draw_noise_waves(self, screen):
+        if not self.noise_waves or not data.SHOW_NOISE_WAVES:
+            return
+        maximum = data.HEARING_RADIUS
+        if self.noise_surface is None:
+            self.noise_surface = pg.Surface((2 * maximum + 1,) * 2, pg.SRCALPHA)
+        wave = self.noise_surface
+        for point, age in self.noise_waves:
+            fraction = age / data.NOISE_WAVE_SECONDS
+            radius = max(4, round(maximum * fraction))
+            wave.fill((0, 0, 0, 0))
+            pg.draw.circle(wave, (255, 234, 172, round(105 * (1 - fraction))),
+                           (maximum, maximum), radius, 2)
+            screen.blit(wave, wave.get_rect(center=self.project(point)))
+
+    def draw_hearing_debug(self, screen):
+        guard = self.guard
+        center = self.project(guard.position)
+        pg.draw.circle(screen, "#ffe8a5", center, guard.hearing_radius, 1)
+        for point in self.noises:
+            pg.draw.circle(screen, "#ffc36b", self.project(point), 8, 2)
+        if guard.last_heard is not None:
+            target = self.project(guard.last_heard)
+            pg.draw.circle(screen, "#ffd662", target, 5, 1)
+            if guard.investigating:
+                pg.draw.line(screen, "#ffd662", center, target, 1)
+        sample = guard.sound_sample
+        if sample is not None and sample[1] < 1:
+            pg.draw.line(screen, "#eab47f", center, self.project(sample[0]), 1)
+        text = f"{guard.state.title()}  |  Investigate {guard.investigation_remaining:.1f}s"
+        if sample is not None:
+            text += f"  |  Sound {sample[1]:.0%}"
+        pg.draw.rect(screen, INK, (315, 80, 330, 26), border_radius=6)
+        label(screen, text, (325, 86), 18)
 
     def project(self, point):
         return round(point[0]) - round(self.camera.x), round(point[1]) - round(self.camera.y)
@@ -427,6 +569,8 @@ class Hall:
             self.app.vision.draw(screen, self.project(guard.position), guard.position,
                                  guard.vision_heading, guard.vision_state, self.solids + self.door_blockers)
         self.draw_patrol_dots(screen)
+        if not self.outcome:
+            self.draw_noise_waves(screen)
         exit_point = self.project(data.EXIT)
         color = "#9ce4ad"
         sign = pg.Rect(0, 0, 54, 24)
@@ -462,9 +606,13 @@ class Hall:
             screen.blit(image, point)
         if not self.outcome and self.guard.state in ("suspicious", "chase"):
             x, y = self.project(self.guard.position)
-            label(screen, "?" if self.guard.state == "suspicious" else "!", (x, y - 77), 28, AMBER, True)
+            if self.guard.state == "suspicious":
+                label(screen, "?", (x, y - 77), 28, "#ffdb67", True)
+            else:
+                label(screen, "!", (x, y - 77), 28, PATROL_RED, True)
         if self.debug_collision:
             self.draw_collision_debug(screen)
+            self.draw_hearing_debug(screen)
         screen.set_clip(None)
 
         message = self.message if self.message_time > 0 else ""

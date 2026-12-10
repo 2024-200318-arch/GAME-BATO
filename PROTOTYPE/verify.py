@@ -4,12 +4,16 @@ import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import warnings
+from unittest.mock import patch
 
 os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
+os.environ.setdefault("SDL_AUDIODRIVER", "dummy")
 import pygame as pg
 
 from assets import MAP, PARKING, PLAYABLE_MAP, REVISED_MAP
+from audio import CUES, SoundEffects
 from gameplay import PATROL_RED, PATROL_WHITE, Guard, Hall
+from hearing import transmission
 from level_result import LevelResult, ResultType
 import level_data as data
 from main import App
@@ -164,6 +168,145 @@ def verify_patrol_route(app):
     guard.update(.05, player, hall.solids)
     assert on_loop(guard.position)
     print("PASS: shared patrol dots, corner stops, active colors, camera alignment, and chase rejoin")
+
+
+def verify_hearing(app):
+    with TemporaryDirectory() as empty:
+        fallback = SoundEffects(Path(empty))
+        assert all(fallback.clips[cue] for cue in CUES), "A fresh checkout needs audible defaults"
+        assert len(fallback.clips["footstep_sprint"]) == 3
+    hall = Hall(app)
+    guard = hall.guard
+    guard.position.update(640, 400)
+    guard.vision_heading = 270
+    guard.timer = 10
+    hall.player.position.update(640, 507)
+    app.handle(pg.event.Event(pg.KEYDOWN, key=pg.K_m))
+    assert app.audio.muted
+    with patch.object(app.audio, "play", wraps=app.audio.play) as play:
+        hall.update(.05, Keys((pg.K_w,)))
+        assert guard.state == "idle" and not hall.noises
+        assert [call.args for call in play.call_args_list] == [("footstep_wood",)]
+        hall.update(.05, Keys((pg.K_w, pg.K_LSHIFT)))
+        assert guard.state == guard.vision_state == "suspicious"
+        assert guard.active_patrol_segment is None and guard.vision_heading == 90
+        assert guard.suspicion == 0 and not pg.mixer.get_busy()
+        assert [call.args for call in play.call_args_list[-2:]] == [
+            ("footstep_sprint",), ("captor_suspicious",),
+        ]
+
+        target = guard.last_heard.copy()
+        start = guard.position.copy()
+        assert tuple(target) == hall.noises[0]
+        hall.player.position.update(350, 462)
+        hall.update(.07, Keys())
+        assert guard.position == start and not hall.noises
+        assert hall.noise_waves
+        before = (guard.investigation_remaining, guard.hearing_reaction, hall.noise_waves[:])
+        hall.paused = True
+        hall.update(1, Keys())
+        assert before == (guard.investigation_remaining, guard.hearing_reaction, hall.noise_waves)
+        hall.paused = False
+        hall.update(.07, Keys())
+        assert guard.position == start
+        hall.update(.03, Keys())
+        assert guard.state == "suspicious" and guard.position.y > start.y
+        for _ in range(60):
+            hall.update(1 / 60, Keys())
+        assert guard.position.distance_to(target) < 1
+        assert guard.last_heard == target and guard.last_seen != hall.player.position
+        assert not hall.noises and not hall.noise_waves
+        for _ in range(280):
+            hall.update(1 / 60, Keys())
+            if guard.state == "patrol":
+                break
+        assert guard.state == "patrol" and tuple(guard.position) in data.PATROL_DOTS
+        assert guard.active_patrol_segment is not None
+        assert [call.args for call in play.call_args_list].count(("captor_suspicious",)) == 1
+    app.handle(pg.event.Event(pg.KEYDOWN, key=pg.K_m))
+    assert not app.audio.muted
+
+    fresh = Hall(app)
+    fresh.player.position.update(640, 500)
+    fresh.guard.position.update(640, 730)
+    fresh.guard.vision_heading = 90
+    fresh.guard.timer = 10
+    assert fresh.guard.last_heard is None and not fresh.noises and not fresh.noise_waves
+    fresh.update(.05, Keys((pg.K_LSHIFT,)))
+    assert not fresh.noises
+    fresh.solids = (pg.Rect(650, 470, 20, 60),)
+    fresh.update(.05, Keys((pg.K_d, pg.K_LSHIFT)))
+    assert not fresh.noises and fresh.player.position == (640, 500)
+    fresh.solids = ()
+    steps = 0
+    for _ in range(13):
+        fresh.update(.05, Keys((pg.K_w, pg.K_LSHIFT)))
+        steps += bool(fresh.noises)
+    assert steps == 4 and fresh.guard.state == "idle"
+    fresh.update(.05, Keys())
+    assert not fresh.noises
+
+    source, listener = (100, 0), (0, 0)
+    wall = pg.Rect(32, -8, 12, 16)
+    joined = pg.Rect(44, -8, 10, 16)
+    second_wall = pg.Rect(75, -8, 12, 16)
+    assert transmission(listener, source, (), ()) == 1
+    assert transmission(listener, source, (), (wall,)) == data.CLOSED_DOOR_SOUND_GAIN
+    assert transmission(listener, source, (wall, joined), ()) == data.WALL_SOUND_GAIN
+    assert transmission(listener, source, (wall, second_wall), ()) == data.WALL_SOUND_GAIN ** 2
+
+    hall = Hall(app)
+    door = hall.doors[0]
+    for y in range(door.barrier.top + 15, door.barrier.bottom - 5):
+        outside = pg.Vector2(door.barrier.centerx + 32, y)
+        inside = pg.Vector2(door.barrier.centerx - 32, y)
+        if hall.navigation.clear_segment(outside, inside):
+            break
+    else:
+        raise AssertionError("No clear sound path through the storage entrance")
+    guard = hall.guard
+    guard.position.update(outside)
+    player = pg.Vector2(data.SPAWN)
+    pulse = (tuple(inside),)
+    guard.update(0, player, hall.solids, hall.door_blockers, noises=pulse, walls=hall.walls)
+    assert guard.state == "idle"
+    assert guard.sound_sample == (tuple(inside), data.CLOSED_DOOR_SOUND_GAIN)
+    door.update(data.DOOR_OPEN_TIME, (door.barrier.center,))
+    guard.update(0, player, hall.solids, hall.door_blockers, noises=pulse, walls=hall.walls)
+    assert guard.state == "suspicious" and guard.last_heard == inside
+    door.update(data.DOOR_CLOSE_DELAY + data.DOOR_CLOSE_TIME, ())
+    assert door.blocked
+    for _ in range(100):
+        hall.update(1 / 60, Keys())
+        if guard.position.distance_to(inside) < 1:
+            break
+    assert guard.position.distance_to(inside) < 1 and not door.blocked
+
+    # The same event can alert a second nearby listener without broadcasting
+    # it to distant listeners or disrupting a captor already chasing.
+    pulse = ((640, 505),)
+    far_player = pg.Vector2(1020, 450)
+    listeners = [Guard(hall.navigation) for _ in range(4)]
+    for listener, point in zip(listeners, ((640, 405), (620, 416), (640, 690), (651, 405))):
+        listener.position.update(point)
+    listeners[-1].state = "chase"
+    for listener in listeners:
+        listener.update(0, far_player, hall.solids, noises=pulse, walls=hall.walls)
+    assert [listener.state for listener in listeners] == ["suspicious", "suspicious", "idle", "chase"]
+    assert listeners[0].last_heard is not listeners[1].last_heard
+
+    guard = listeners[0]
+    newer_pulse = ((659, 502),)
+    guard.update(.21, far_player, hall.solids, noises=newer_pulse, walls=hall.walls)
+    assert guard.state == "suspicious" and guard.last_heard == newer_pulse[0]
+    assert guard.investigation_remaining == data.INVESTIGATION_SECONDS
+    guard.update(0, pg.Vector2(pulse[0]), hall.solids)
+    assert guard.state == "suspicious" and guard.suspicion == data.SUSPICION_SECONDS
+    guard.update(data.SUSPICION_SECONDS - .01, pg.Vector2(pulse[0]), hall.solids)
+    assert guard.state == "suspicious"
+    guard.update(.02, pg.Vector2(pulse[0]), hall.solids)
+    assert guard.state == "chase" and guard.investigation_remaining == 0
+    print("PASS: sprint cadence, hearing radius, occlusion, muted audio, investigation, doors, and vision")
 
 
 def verify_level_layout(app):
@@ -765,6 +908,7 @@ def verify(save):
     verify_document_art(app)
     verify_patrol_route(app)
     verify_level_layout(app)
+    verify_hearing(app)
 
     def key(value):
         app.handle(pg.event.Event(pg.KEYDOWN, key=value))
