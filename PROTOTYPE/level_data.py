@@ -6,7 +6,10 @@ import pygame as pg
 # Level 1 (Senate Hall) constants preserved at module level for compatibility.
 LEVEL_1_MAP = "ENVIRONMENT/SENATE HALLWAY/Cartoon Senate Hallway Game Map.png"
 LEVEL_2_MAP = "assets/level_2/parking_lot_map.png"
-DOG_SHEET = "assets/level_2/dog_directions.png"
+DOG_IDLE_SHEET = "assets/level_2/dog/dog_idle_8dir.png"
+DOG_WALK_SHEET = "assets/level_2/dog/dog_walk_8dir.png"
+DOG_RUN_SHEET = "assets/level_2/dog/dog_run_8dir.png"
+DOG_CAUGHT_EFFECT = "assets/level_2/dog/dog_caught_effect.png"
 
 SIZE = (1133, 850)
 SPAWN = (558, 719)
@@ -124,6 +127,9 @@ DOG_ALERT_SECONDS = .25
 DOG_SEARCH_SECONDS = 1.75
 DOG_REPATH_SECONDS = .22
 DOG_TURN_PAUSE = .75
+DOG_WALK_FRAME_SECONDS = .12
+DOG_RUN_FRAME_SECONDS = .08
+DOG_CAUGHT_SECONDS = 1.05
 VISION_ANGLE = 65
 VISION_DISTANCE = 180
 SUSPICION_SECONDS = .8

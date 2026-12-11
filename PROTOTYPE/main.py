@@ -39,6 +39,7 @@ class App:
     def pause(self, hall, name="pause"):
         hall.paused = True
         hall.hud.pressed = None
+        hall.clear_dog_particles()
         self.scene = Menu(self, name, hall)
 
     @property

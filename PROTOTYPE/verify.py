@@ -9,7 +9,7 @@ os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
 import pygame as pg
 
 from assets import MAP, PARKING
-from gameplay import Guard, Hall, advance, body
+from gameplay import DOG_CLOCKWISE_8, Guard, Hall, advance, body, heading_to_direction_8, vector_to_direction_8
 from level_result import LevelResult, ResultType
 import level_data as data
 from main import App
@@ -607,25 +607,58 @@ def verify_level_2(app, key, mouse):
     assert not can_see(pg.Vector2(1070, 665), 0, pg.Vector2(1210, 665), hall.solids), "Room wall must block vision"
     assert can_see(pg.Vector2(278, 214), 90, pg.Vector2(278, 350), hall.solids), "Driving lane must allow sight"
 
-    # 4. Guard Dog (left lane) & Guard (right lane): 4-dir sprites, 4 red dots, patrol, chase, A*, de-aggro, Retry.
+    # 4. Guard Dog (left lane) & Guard (right lane): 8-dir idle/walk/run animations, 4 red dots, patrol, chase, A*, caught smoke, Retry.
+    expected_dirs = set(DOG_CLOCKWISE_8)
+    for vec, expected_dir in (
+        (pg.Vector2(0, -1), "UP"),
+        (pg.Vector2(1, -1), "UP_RIGHT"),
+        (pg.Vector2(1, 0), "RIGHT"),
+        (pg.Vector2(1, 1), "DOWN_RIGHT"),
+        (pg.Vector2(0, 1), "DOWN"),
+        (pg.Vector2(-1, 1), "DOWN_LEFT"),
+        (pg.Vector2(-1, 0), "LEFT"),
+        (pg.Vector2(-1, -1), "UP_LEFT"),
+    ):
+        assert vector_to_direction_8(vec) == expected_dir
+    assert heading_to_direction_8(270) == "UP" and heading_to_direction_8(315) == "UP_RIGHT"
+
     fresh = Hall(app, level_id="parking_lot")
     assert fresh.dog is not None and fresh.dog.is_dog and fresh.dog is fresh.guards[1]
-    assert fresh.dog_sprites is not None and set(fresh.dog_sprites) == {"down", "left", "right", "up"}
-    for sprite in fresh.dog_sprites.values():
-        assert sprite.get_at((0, 0)).a == 0
+    assert not hasattr(fresh.dog, "bob_offset"), "Synthetic vertical trot bob must be removed"
+    assert fresh.dog_anims is not None and set(fresh.dog_anims) == {"idle", "walk", "run"}
+    assert fresh.dog_caught_art is not None and len(fresh.dog_smoke) == 3
+    for clip_name, expected_frames in (("idle", 1), ("walk", 4), ("run", 4)):
+        clip_map = fresh.dog_anims[clip_name]
+        assert set(clip_map) == expected_dirs
+        for dir_key, frames in clip_map.items():
+            assert len(frames) == expected_frames, (clip_name, dir_key, len(frames))
+            for surf, (ax, ay) in frames:
+                assert bool(surf.get_flags() & pg.SRCALPHA) and surf.get_alpha() in (None, 255)
+                assert surf.get_at((0, 0)).a == 0
+                assert 0 <= ax <= surf.get_width() and 0 < ay <= surf.get_height()
+    # Verify run RIGHT and DOWN_RIGHT are exact horizontal mirrors of LEFT and DOWN_LEFT.
+    for src_dir, dst_dir in (("LEFT", "RIGHT"), ("DOWN_LEFT", "DOWN_RIGHT")):
+        for (src_surf, (sax, say)), (dst_surf, (dax, day)) in zip(
+            fresh.dog_anims["run"][src_dir], fresh.dog_anims["run"][dst_dir]
+        ):
+            flipped_bytes = pg.image.tobytes(pg.transform.flip(src_surf, True, False), "RGBA")
+            assert pg.image.tobytes(dst_surf, "RGBA") == flipped_bytes
+            assert dax == src_surf.get_width() - sax and day == say
+
     assert data.WALK_SPEED < data.DOG_CHASE_SPEED < data.RUN_SPEED
     assert len(fresh.dog.forward_lane_dots()) == 4
     assert len(fresh.guard.forward_lane_dots()) == 4
+    assert fresh.dog.anim_state == "idle" and fresh.dog.direction == "UP"
 
-    # Linear vertical patrol along left & right driving lanes with trot bob while moving.
+    # Linear vertical patrol along left & right driving lanes looping all 4 walk frames.
     fresh.player.position.update(1226, 668)
     starts = [g.position.copy() for g in fresh.guards]
-    saw_bob = False
+    seen_walk_frames = set()
     for _ in range(180):
         fresh.update(1 / 60, Keys())
-        if fresh.dog.bob_offset > 0:
-            saw_bob = True
-    assert saw_bob, "Guard Dog must show subtle vertical trot bob while moving"
+        if fresh.dog.anim_state == "walk":
+            seen_walk_frames.add(fresh.dog.frame_index)
+    assert seen_walk_frames == {0, 1, 2, 3}, f"Dog patrol walk cycle must loop all 4 frames, saw {seen_walk_frames}"
     assert abs(fresh.dog.position.x - 278) < 1.0 and fresh.dog.position.distance_to(starts[1]) > 40
     assert abs(fresh.guard.position.x - 1070) < 1.0 and fresh.guard.position.distance_to(starts[0]) > 40
 
@@ -648,24 +681,32 @@ def verify_level_2(app, key, mouse):
     dog.state = "patrol"
     chase_lot.player.position.update(278, 300)
     chase_lot.update(0.02, Keys())
-    assert dog.state == "suspicious" and dog.vision_state == "suspicious"
+    assert dog.state == "suspicious" and dog.vision_state == "suspicious" and dog.anim_state == "idle"
     chase_lot.update(data.DOG_ALERT_SECONDS + 0.02, Keys())
-    assert dog.state == "chase" and dog.vision_state == "chase"
+    assert dog.state == "chase" and dog.vision_state == "chase" and dog.anim_state == "run"
     # Verify A* path navigates cleanly around parked cars/pillars between left lane and center lane.
     astar = chase_lot.nav_grid.find_path((278, 280), (656, 280))
     assert len(astar) >= 3 and all(body(pt).collidelist(chase_lot.solids) < 0 for pt in astar)
-    # Player ducks out of sight into Generator Room -> dog sprints to last_seen, pauses in search, then returns.
+    # Player ducks out of sight into Generator Room -> dog sprints (looping 4 run frames), searches in 8-dir idle, returns in walk.
     chase_lot.player.position.update(120, 292)
     saw_search = saw_return = False
+    seen_run_frames = set()
+    seen_search_dirs = set()
     for _ in range(540):
         chase_lot.update(1 / 60, Keys())
-        if dog.state == "search":
+        if dog.state == "chase" and dog.anim_state == "run":
+            seen_run_frames.add(dog.frame_index)
+        elif dog.state == "search":
             saw_search = True
+            assert dog.anim_state == "idle"
+            seen_search_dirs.add(dog.direction)
         elif dog.state == "return":
             saw_return = True
+            assert dog.anim_state == "walk"
         elif saw_return and dog.state in ("idle", "patrol") and abs(dog.position.x - 278) < 2:
             break
-    assert saw_search, "Guard Dog must pause to search/sniff at last known position after losing sight"
+    assert len(seen_run_frames) >= 3, f"Dog chase run cycle must advance rapidly across frames, saw {seen_run_frames}"
+    assert saw_search and len(seen_search_dirs) >= 2, "Guard Dog must sweep 8-dir idle poses while searching"
     assert saw_return, "Guard Dog must navigate back to left-lane patrol after search"
     assert abs(dog.position.x - 278) < 2 and dog.state in ("idle", "patrol")
 
@@ -696,14 +737,33 @@ def verify_level_2(app, key, mouse):
     assert isinstance(app.scene, Hall) and app.scene.level_id == "parking_lot"
     pg.time.wait(185)
 
-    # 6. Captor contact with Guard Dog triggers FAILED, and Retry resets dog position/state/timers.
+    # 6. Captor contact with Guard Dog plays caught cloud + 360-deg smoke burst (~1.05 s), then FAILED; Pause/Retry/Reset clean up.
     lot2 = app.scene
     lot2.dog.state = "chase"
+    lot2.dog.sync_animation(0.0)
+    lot2.dog.sync_animation(0.24)
+    assert lot2.dog.anim_state == "run" and lot2.dog.frame_index == 3
+    app.pause(lot2)
+    assert lot2.paused and lot2.dog.frame_index == 0 and not lot2.dog_smoke_puffs
+    app.draw()  # Paused dog renders cleanly in 8-dir idle pose
+    app.scene = lot2
+    lot2.paused = False
+
+    lot2.dog.state = "chase"
     lot2.dog.position.update(450, 344)
-    lot2.player.position.update(lot2.dog.position)
+    lot2.player.position.update(454, 346)
     lot2.update(0.02, Keys())
     assert lot2.outcome == "caught" and lot2.captor is lot2.dog
-    lot2.update(app.art.duration("caught") + 0.1, Keys())
+    assert lot2.dog_caught_active and 10 <= len(lot2.dog_smoke_puffs) <= 14
+    frozen_player = lot2.player.position.copy()
+    lot2.update(0.16, Keys((pg.K_d, pg.K_LSHIFT)))
+    assert app.scene is lot2 and lot2.player.position == frozen_player
+    app.draw()
+    lot2.update(0.55, Keys())
+    assert app.scene is lot2
+    app.draw()
+    lot2.update(data.DOG_CAUGHT_SECONDS, Keys())
+    assert not lot2.dog_smoke_puffs
     failed = app.scene
     assert failed.name == "failed" and failed.result.level_id == "parking_lot"
     failed.update(failed.finish)
@@ -712,9 +772,20 @@ def verify_level_2(app, key, mouse):
     mouse(pg.MOUSEBUTTONUP, retry_failed)
     restarted_lot = app.scene
     assert isinstance(restarted_lot, Hall) and restarted_lot.level_id == "parking_lot"
+    assert not restarted_lot.dog_caught_active and not restarted_lot.dog_smoke_puffs
     assert restarted_lot.dog.position == pg.Vector2(data.PARKING_DOG_SPAWN)
-    assert restarted_lot.dog.state == "idle" and restarted_lot.dog.vision_heading == 270
+    assert restarted_lot.dog.state == "idle" and restarted_lot.dog.anim_state == "idle"
+    assert restarted_lot.dog.direction == "UP" and restarted_lot.dog.vision_heading == 270
+    assert restarted_lot.dog.frame_index == 0 and restarted_lot.dog.anim_age == 0.0
     assert restarted_lot.dog.search_timer == 0.0 and not restarted_lot.dog.chase_path
+
+    # Explicit in-place reset_dog_state also clears active smoke particles and resets dog timers/animations.
+    restarted_lot.start_dog_caught_effect((450, 344))
+    restarted_lot.dog.state = "chase"
+    restarted_lot.dog.sync_animation(0.16)
+    restarted_lot.reset_dog_state()
+    assert not restarted_lot.dog_caught_active and not restarted_lot.dog_smoke_puffs
+    assert restarted_lot.dog.state == "idle" and restarted_lot.dog.anim_state == "idle" and restarted_lot.dog.frame_index == 0
     app.show("select")
     pg.time.wait(185)
 
@@ -742,6 +813,15 @@ def verify_ui_transparency(app):
             assert_clean_srcalpha(surf, f"controls.{key_name}[{idx}]")
     for idx, surf in enumerate(app.hud_art.controls.cooldown_keys):
         assert_clean_srcalpha(surf, f"controls.cooldown_Shift[{idx}]")
+
+    dog_lot = Hall(app, level_id="parking_lot")
+    assert_clean_srcalpha(dog_lot.dog_caught_art[0], "dog.caught_effect")
+    for idx, puff in enumerate(dog_lot.dog_smoke):
+        assert_clean_srcalpha(puff, f"dog.smoke_template[{idx}]")
+    for clip_name, dir_map in dog_lot.dog_anims.items():
+        for dir_name, frames in dir_map.items():
+            for idx, (surf, _) in enumerate(frames):
+                assert_clean_srcalpha(surf, f"dog.{clip_name}.{dir_name}[{idx}]")
 
     for captured in (False, True):
         r_art = ResultsArt(app.art, app.canvas.get_size(), captured=captured)

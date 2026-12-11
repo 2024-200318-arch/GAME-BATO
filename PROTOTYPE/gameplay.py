@@ -67,6 +67,32 @@ class Actor:
             self.direction = facing(direction)
 
 
+DOG_CLOCKWISE_8 = (
+    "UP",
+    "UP_RIGHT",
+    "RIGHT",
+    "DOWN_RIGHT",
+    "DOWN",
+    "DOWN_LEFT",
+    "LEFT",
+    "UP_LEFT",
+)
+DOG_SECTOR_8 = (
+    "RIGHT",
+    "DOWN_RIGHT",
+    "DOWN",
+    "DOWN_LEFT",
+    "LEFT",
+    "UP_LEFT",
+    "UP",
+    "UP_RIGHT",
+)
+DOG_IDLE_GRID_8 = (
+    ("UP_LEFT", "UP", "UP_RIGHT", "RIGHT"),
+    ("LEFT", "DOWN_LEFT", "DOWN", "DOWN_RIGHT"),
+)
+
+
 def cardinal_facing(vector):
     if abs(vector.x) >= abs(vector.y):
         return "right" if vector.x > 0 else "left"
@@ -82,6 +108,20 @@ def heading_to_direction(angle):
     if 225 <= normalized <= 315:
         return "up"
     return "right"
+
+
+def heading_to_direction_8(angle):
+    """Convert a heading angle in degrees (0=RIGHT, 90=DOWN, 180=LEFT, 270=UP) into 8 sectors."""
+    sector = int(((angle % 360.0) + 22.5) // 45.0) % 8
+    return DOG_SECTOR_8[sector]
+
+
+def vector_to_direction_8(vector):
+    """Convert a 2D velocity/facing vector into the nearest 8-direction key."""
+    if vector.length_squared() <= 1e-9:
+        return "DOWN"
+    angle = math.degrees(math.atan2(vector.y, vector.x)) % 360.0
+    return heading_to_direction_8(angle)
 
 
 class NavGrid:
@@ -175,22 +215,157 @@ class NavGrid:
         return [tuple(goal)]
 
 
+def _grid_axis_splits(sheet, count, horizontal, tolerance=22):
+    """Compute equal-cell grid splits, nudging into the nearest transparent gap if an edge overlaps art."""
+    width, height = sheet.get_size()
+    total = width if horizontal else height
+    def line_clear(pos):
+        rect = (pos, 0, 1, height) if horizontal else (0, pos, width, 1)
+        return sheet.subsurface(rect).get_bounding_rect(min_alpha=12).width == 0
+
+    splits = [0]
+    for index in range(1, count):
+        nominal = round(index * total / count)
+        if line_clear(nominal):
+            splits.append(nominal)
+            continue
+        low = max(1, nominal - tolerance)
+        high = min(total - 1, nominal + tolerance)
+        zeros = [pos for pos in range(low, high + 1) if line_clear(pos)]
+        if not zeros:
+            splits.append(nominal)
+            continue
+        nearest = min(zeros, key=lambda pos: abs(pos - nominal))
+        left = right = nearest
+        while left > low and (left - 1) in zeros:
+            left -= 1
+        while right < high and (right + 1) in zeros:
+            right += 1
+        splits.append((left + right) // 2)
+    splits.append(total)
+    return splits
+
+
+def _slice_grid_cells(sheet, rows, cols):
+    xs = _grid_axis_splits(sheet, cols, horizontal=True)
+    ys = _grid_axis_splits(sheet, rows, horizontal=False)
+    return [
+        [sheet.subsurface((xs[c], ys[r], xs[c + 1] - xs[c], ys[r + 1] - ys[r])) for c in range(cols)]
+        for r in range(rows)
+    ]
+
+
+def _scale_dog_row(cells, scale, trailing_smoke=False):
+    bounds = [cell.get_bounding_rect(min_alpha=20) for cell in cells]
+    valid = [rect for rect in bounds if rect.width and rect.height]
+    if not valid:
+        fallback = pg.Surface((32, 32), pg.SRCALPHA)
+        return tuple((fallback, (16, 31)) for _ in cells)
+    union = valid[0].copy()
+    for rect in valid[1:]:
+        union.union_ip(rect)
+    first = bounds[0] if bounds[0].width and bounds[0].height else union
+    foot_x = (first.centerx - 8) if trailing_smoke else union.centerx
+    foot_y = union.bottom
+    scaled_w = max(1, round(union.width * scale))
+    scaled_h = max(1, round(union.height * scale))
+    anchor = (
+        1 + round((foot_x - union.x) * scale),
+        1 + round((foot_y - union.y) * scale),
+    )
+    frames = []
+    for cell in cells:
+        cropped = cell.subsurface(union).copy()
+        resized = pg.transform.smoothscale(cropped, (scaled_w, scaled_h))
+        padded = pg.Surface((scaled_w + 2, scaled_h + 2), pg.SRCALPHA)
+        padded.blit(resized, (1, 1))
+        frames.append((padded.convert_alpha(), anchor))
+    return tuple(frames)
+
+
+def _flip_dog_row(frames):
+    flipped = []
+    for surface, (ax, ay) in frames:
+        mirrored = pg.transform.flip(surface, True, False).convert_alpha()
+        flipped.append((mirrored, (mirrored.get_width() - ax, ay)))
+    return tuple(flipped)
+
+
 @lru_cache(maxsize=4)
-def slice_dog_sprites(sheet, target_height):
-    """Slice dog_directions.png horizontally into 4 equal-width frames: 0=down, 1=left, 2=right, 3=up."""
-    if sheet is None:
+def build_dog_animations(idle_sheet, walk_sheet, run_sheet, target_height=56):
+    """Slice 8-direction idle (2x4), walk (8x4), and run (8x4, with RIGHT/DOWN_RIGHT flip fixes) sheets."""
+    if idle_sheet is None or walk_sheet is None or run_sheet is None:
         return None
-    sheet_w, sheet_h = sheet.get_size()
-    frame_w = max(1, sheet_w // 4)
-    directions = ("down", "left", "right", "up")
-    sprites = {}
-    for index, name in enumerate(directions):
-        raw = sheet.subsurface((index * frame_w, 0, frame_w, sheet_h))
-        bounds = raw.get_bounding_rect(min_alpha=48)
-        pose = raw.subsurface(bounds).copy() if bounds.width and bounds.height else raw.copy()
-        scaled_w = max(1, round(pose.get_width() * target_height / pose.get_height()))
-        sprites[name] = pg.transform.smoothscale(pose, (scaled_w, target_height)).convert_alpha()
-    return sprites
+    idle_cells = _slice_grid_cells(idle_sheet, 2, 4)
+    walk_cells = _slice_grid_cells(walk_sheet, 8, 4)
+    run_cells = _slice_grid_cells(run_sheet, 8, 4)
+
+    idle_up_h = max(1, idle_cells[0][1].get_bounding_rect(min_alpha=20).height)
+    walk_up_h = max(1, max(c.get_bounding_rect(min_alpha=20).height for c in walk_cells[0]))
+    run_up_h = max(1, max(c.get_bounding_rect(min_alpha=20).height for c in run_cells[0]))
+
+    idle_scale = target_height / idle_up_h
+    walk_scale = target_height / walk_up_h
+    run_scale = target_height / run_up_h
+
+    idle_anims = {}
+    for row_idx, row_dirs in enumerate(DOG_IDLE_GRID_8):
+        for col_idx, direction in enumerate(row_dirs):
+            idle_anims[direction] = _scale_dog_row([idle_cells[row_idx][col_idx]], idle_scale)
+
+    walk_anims = {
+        direction: _scale_dog_row(walk_cells[row_idx], walk_scale)
+        for row_idx, direction in enumerate(DOG_CLOCKWISE_8)
+    }
+
+    run_anims = {}
+    for row_idx, direction in enumerate(DOG_CLOCKWISE_8):
+        if direction in ("RIGHT", "DOWN_RIGHT"):
+            continue
+        run_anims[direction] = _scale_dog_row(run_cells[row_idx], run_scale, trailing_smoke=True)
+    # Row 2 (RIGHT) and Row 3 (DOWN_RIGHT) face left in the source run sheet; mirror LEFT and DOWN_LEFT.
+    run_anims["RIGHT"] = _flip_dog_row(run_anims["LEFT"])
+    run_anims["DOWN_RIGHT"] = _flip_dog_row(run_anims["DOWN_LEFT"])
+
+    return {
+        "idle": idle_anims,
+        "walk": walk_anims,
+        "run": run_anims,
+    }
+
+
+@lru_cache(maxsize=4)
+def build_dog_caught_art(effect_sheet, base_width=176):
+    """Crop and scale dog_caught_effect.png with transparent padding and cloud-center anchor ratios."""
+    if effect_sheet is None:
+        return None
+    bounds = effect_sheet.get_bounding_rect(min_alpha=16)
+    cropped = effect_sheet.subsurface(bounds).copy() if bounds.width and bounds.height else effect_sheet.copy()
+    base_height = max(1, round(cropped.get_height() * base_width / cropped.get_width()))
+    scaled = pg.transform.smoothscale(cropped, (base_width, base_height))
+    padded = pg.Surface((base_width + 4, base_height + 4), pg.SRCALPHA)
+    padded.blit(scaled, (2, 2))
+    return padded.convert_alpha(), (0.393, 0.571)
+
+
+@lru_cache(maxsize=1)
+def dog_smoke_templates():
+    """Pre-rendered warm off-white / light-tan cartoon dust puff surfaces (SRCALPHA, no set_alpha)."""
+    templates = []
+    specs = (
+        (46, ((23, 25, 14, (186, 171, 152, 130)), (17, 23, 12, (226, 213, 196, 220)),
+              (28, 22, 11, (226, 213, 196, 215)), (22, 18, 11, (245, 238, 226, 235)))),
+        (40, ((20, 22, 12, (186, 171, 152, 125)), (15, 20, 10, (224, 210, 192, 215)),
+              (25, 19, 10, (232, 220, 204, 220)), (20, 16, 9, (246, 239, 228, 235)))),
+        (34, ((17, 18, 10, (190, 175, 156, 120)), (14, 17, 8, (228, 215, 198, 215)),
+              (21, 16, 8, (236, 225, 210, 220)), (17, 14, 7, (247, 240, 230, 232)))),
+    )
+    for size, lobes in specs:
+        puff = pg.Surface((size, size), pg.SRCALPHA)
+        for cx, cy, radius, color in lobes:
+            pg.draw.circle(puff, color, (cx, cy), radius)
+        templates.append(puff.convert_alpha())
+    return tuple(templates)
 
 
 @lru_cache(maxsize=2)
@@ -354,19 +529,47 @@ class Guard(Actor):
 
 
 class GuardDog(Guard):
-    """Parking Lot guard dog with fast alert, A* car/pillar pursuit, search/sniff, and linear lane patrol."""
+    """Parking Lot guard dog with 8-direction idle/walk/run animations, A* pursuit, and search/sniff."""
     is_dog = True
 
     def __init__(self, spawn, patrol, initial_heading=270, return_hubs=(), lane_x=None, lane_dot_ys=()):
         super().__init__(spawn, patrol, initial_heading, None, return_hubs, lane_x, lane_dot_ys)
+        self.initial_spawn = pg.Vector2(spawn)
+        self.initial_heading = initial_heading
+        self.direction = heading_to_direction_8(initial_heading)
         self.timer = .45
-        self.move_age = 0.0
         self.is_moving = False
+        self.anim_state = "idle"
+        self.anim_age = 0.0
+        self.frame_index = 0
         self.repath_timer = 0.0
         self.search_timer = 0.0
         self.search_phase = 0.0
         self.base_search_heading = initial_heading
         self.chase_path = []
+        self.stuck_timer = 0.0
+
+    def reset(self):
+        self.position.update(self.initial_spawn)
+        self.state = "idle"
+        self.previous_state = "idle"
+        self.vision_heading = self.initial_heading
+        self.direction = heading_to_direction_8(self.initial_heading)
+        self.timer = .45
+        self.suspicion = 0.0
+        self.lost = 0.0
+        self.index = (1 % len(self.patrol)) if self.position.distance_to(self.patrol[0]) < 4 else 0
+        self.last_seen = self.position.copy()
+        self.is_moving = False
+        self.anim_state = "idle"
+        self.anim_age = 0.0
+        self.frame_index = 0
+        self.repath_timer = 0.0
+        self.search_timer = 0.0
+        self.search_phase = 0.0
+        self.base_search_heading = self.initial_heading
+        self.chase_path.clear()
+        self.return_path.clear()
         self.stuck_timer = 0.0
 
     @property
@@ -377,12 +580,27 @@ class GuardDog(Guard):
             return "suspicious"
         return "patrol"
 
-    @property
-    def bob_offset(self):
-        if not self.is_moving:
-            return 0
-        rate = 18.0 if self.state == "chase" else 12.0
-        return round(abs(math.sin(self.move_age * rate)) * 3.0)
+    def sync_animation(self, dt):
+        if self.state == "chase":
+            target = "run"
+            frame_seconds = data.DOG_RUN_FRAME_SECONDS
+        elif self.state in ("patrol", "return"):
+            target = "walk"
+            frame_seconds = data.DOG_WALK_FRAME_SECONDS
+        else:
+            target = "idle"
+            frame_seconds = None
+
+        if target != self.anim_state:
+            self.anim_state = target
+            self.anim_age = 0.0
+        elif frame_seconds is not None:
+            self.anim_age += dt
+
+        if frame_seconds is None:
+            self.frame_index = 0
+        else:
+            self.frame_index = int((self.anim_age + 1e-9) / frame_seconds) % 4
 
     def steer_dog(self, point, speed, dt, solids):
         delta = pg.Vector2(point) - self.position
@@ -396,8 +614,7 @@ class GuardDog(Guard):
         moved = movement.length()
         if moved > 1e-4:
             self.vision_heading = heading(movement)
-            self.direction = cardinal_facing(movement)
-            self.move_age += dt
+            self.direction = vector_to_direction_8(movement)
             self.is_moving = True
         else:
             self.is_moving = False
@@ -420,7 +637,8 @@ class GuardDog(Guard):
             to_player = player - self.position
             if to_player.length_squared() > 1e-6:
                 self.vision_heading = heading(to_player)
-                self.direction = cardinal_facing(to_player)
+                self.direction = vector_to_direction_8(to_player)
+            self.sync_animation(0.0)
             return
         if self.state == "suspicious":
             self.is_moving = False
@@ -432,9 +650,11 @@ class GuardDog(Guard):
                     self.repath_timer = 0.0
                     self.stuck_timer = 0.0
                     self.chase_path = self.plan_path(self.last_seen, solids, nav_grid)
+                self.sync_animation(dt)
                 return
             self.state = self.previous_state
             self.suspicion = 0.0
+            self.sync_animation(0.0)
             return
         if self.state == "chase":
             if visible:
@@ -461,6 +681,7 @@ class GuardDog(Guard):
                     self.search_phase = 0.0
                     self.base_search_heading = self.vision_heading
                     self.is_moving = False
+            self.sync_animation(dt)
             return
         if self.state == "search":
             self.is_moving = False
@@ -470,16 +691,18 @@ class GuardDog(Guard):
                 self.repath_timer = 0.0
                 self.stuck_timer = 0.0
                 self.chase_path = self.plan_path(self.last_seen, solids, nav_grid)
+                self.sync_animation(0.0)
                 return
             self.search_timer -= dt
             self.search_phase += dt
             sweep = (-45, 45, 0)[int(self.search_phase / 0.55) % 3]
             self.vision_heading = (self.base_search_heading + sweep) % 360
-            self.direction = heading_to_direction(self.vision_heading)
+            self.direction = heading_to_direction_8(self.vision_heading)
             if self.search_timer <= 0.0:
                 self.state = "return"
                 self.index = min(range(len(self.patrol)), key=lambda i: self.position.distance_to(self.patrol[i]))
                 self.return_path = self.plan_path(self.patrol[self.index], solids, nav_grid)
+            self.sync_animation(dt)
             return
         if self.state == "return":
             if self.return_path:
@@ -496,13 +719,15 @@ class GuardDog(Guard):
                 next_vec = pg.Vector2(self.patrol[self.index]) - self.position
                 if next_vec.length_squared() > 1e-6:
                     self.vision_heading = heading(next_vec)
-                    self.direction = cardinal_facing(next_vec)
+                    self.direction = vector_to_direction_8(next_vec)
+            self.sync_animation(dt)
             return
         if self.state == "idle":
             self.is_moving = False
             self.timer -= dt
             if self.timer <= 0.0:
                 self.state = "patrol"
+            self.sync_animation(dt)
             return
         point = self.patrol[self.index]
         self.steer_dog(point, data.DOG_PATROL_SPEED, dt, solids)
@@ -515,7 +740,8 @@ class GuardDog(Guard):
             next_vec = pg.Vector2(self.patrol[self.index]) - self.position
             if next_vec.length_squared() > 1e-6:
                 self.vision_heading = heading(next_vec)
-                self.direction = cardinal_facing(next_vec)
+                self.direction = vector_to_direction_8(next_vec)
+        self.sync_animation(dt)
 
 
 def alpha_scaled(image, alpha):
@@ -558,7 +784,24 @@ class Hall:
         self.captor = None
         self.solids = tuple(map(pg.Rect, self.config.walls + self.config.furniture))
         self.nav_grid = NavGrid(self.config.size, self.solids) if self.dog is not None else None
-        self.dog_sprites = slice_dog_sprites(app.art.load(data.DOG_SHEET), 56) if self.dog is not None else None
+        art = app.art
+        if self.dog is not None:
+            self.dog_anims = build_dog_animations(
+                art.load(data.DOG_IDLE_SHEET),
+                art.load(data.DOG_WALK_SHEET),
+                art.load(data.DOG_RUN_SHEET),
+                56,
+            )
+            self.dog_caught_art = build_dog_caught_art(art.load(data.DOG_CAUGHT_EFFECT))
+            self.dog_smoke = dog_smoke_templates()
+        else:
+            self.dog_anims = None
+            self.dog_caught_art = None
+            self.dog_smoke = ()
+        self.dog_caught_active = False
+        self.dog_caught_age = 0.0
+        self.dog_caught_point = pg.Vector2()
+        self.dog_smoke_puffs = []
         self.red_dot = red_indicator_dot() if any(g.lane_dot_ys for g in self.guards) else None
         self.rooms = self.config.rooms
         spawn_rect = body(self.player.position)
@@ -578,7 +821,6 @@ class Hall:
         self.outcome = None
         self.paused = False
         self.camera = self.camera_target()
-        art = app.art
         source = art.load(self.config.map_path)
         if source:
             self.map = opaque_surface(self.config.size)
@@ -622,6 +864,45 @@ class Hall:
             return
         self.finish_attempt(was_caught=False)
 
+    def clear_dog_particles(self):
+        """Clear active dog-caught smoke particles when pausing or resetting."""
+        self.dog_smoke_puffs.clear()
+        if self.dog is not None and not self.outcome:
+            self.dog.anim_age = 0.0
+            self.dog.frame_index = 0
+
+    def reset_dog_state(self):
+        """Clear dog-caught sequence, smoke particles, and reset the dog's AI/animation state."""
+        self.dog_caught_active = False
+        self.dog_caught_age = 0.0
+        self.dog_smoke_puffs.clear()
+        if self.dog is not None:
+            self.dog.reset()
+
+    def start_dog_caught_effect(self, capture_point):
+        self.dog_caught_active = True
+        self.dog_caught_age = 0.0
+        self.dog_caught_point = pg.Vector2(capture_point)
+        self.dog_smoke_puffs = []
+        puff_count = 12
+        for idx in range(puff_count):
+            base_angle = (2.0 * math.pi * idx) / puff_count
+            jitter = ((idx % 3) - 1) * 0.09
+            angle = base_angle + jitter
+            in_bubble_quadrant = math.cos(angle) > 0.15 and math.sin(angle) < -0.15
+            self.dog_smoke_puffs.append({
+                "angle": angle,
+                "start_radius": 28.0 + (idx % 3) * 6.0,
+                "travel": 46.0 + (idx % 4) * 10.0,
+                "delay": (idx % 3) * 0.025,
+                "duration": 0.88 + (idx % 3) * 0.07,
+                "start_scale": 0.56 + (idx % 2) * 0.08,
+                "end_scale": 1.38 + (idx % 3) * 0.12,
+                "peak_alpha": 196 - (idx % 3) * 16,
+                "variant": idx % 3,
+                "foreground": (idx % 3 == 0) and not in_bubble_quadrant,
+            })
+
     def finish_attempt(self, was_caught, captor=None):
         if self.result is not None:
             return
@@ -632,7 +913,11 @@ class Hall:
             self.captor = captor or self.guard
             self.captor.state = "caught"
             self.player.animate("caught", 0)
-            self.captor.animate("guard_caught", 0)
+            if getattr(self.captor, "is_dog", False):
+                self.captor.sync_animation(0.0)
+                self.start_dog_caught_effect((self.player.position + self.captor.position) * 0.5)
+            else:
+                self.captor.animate("guard_caught", 0)
         else:
             self.outcome = "victory"
             self.player.animate("victory", 0)
@@ -654,6 +939,16 @@ class Hall:
             return
         self.hud.folder.update(dt)
         if self.outcome:
+            if self.dog_caught_active:
+                self.dog_caught_age += dt
+                self.dog_smoke_puffs = [
+                    puff for puff in self.dog_smoke_puffs
+                    if self.dog_caught_age < puff["delay"] + puff["duration"]
+                ]
+                if self.dog_caught_age >= data.DOG_CAUGHT_SECONDS:
+                    self.dog_smoke_puffs.clear()
+                    self.app.show_result(self.result)
+                return
             self.player.animate(self.outcome, dt)
             if self.outcome == "caught" and self.captor is not None:
                 self.captor.animate("guard_caught", dt)
@@ -761,14 +1056,22 @@ class Hall:
                 screen.blit(fading, fading.get_rect(center=self.project(point)))
         actors = [(guard, 56 if guard.is_dog else 65) for guard in self.guards] + [(self.player, 59)]
         for actor, height in sorted(actors, key=lambda item: item[0].position.y):
+            if self.dog_caught_active and actor in (self.player, self.captor):
+                continue
             foot = self.project(actor.position)
             if getattr(actor, "is_dog", False):
-                bob = 0 if self.outcome else actor.bob_offset
-                sprite = self.dog_sprites[actor.direction] if self.dog_sprites else self.app.art.placeholder()
-                screen.blit(sprite, sprite.get_rect(midbottom=(foot[0], foot[1] - bob)))
+                if self.dog_anims is not None:
+                    clip_key = "idle" if (self.paused or self.outcome) else actor.anim_state
+                    frames = self.dog_anims[clip_key].get(actor.direction) or self.dog_anims["idle"]["DOWN"]
+                    frame_idx = 0 if clip_key == "idle" else (actor.frame_index % len(frames))
+                    sprite, (ax, ay) = frames[frame_idx]
+                    screen.blit(sprite, (foot[0] - ax, foot[1] - ay))
+                else:
+                    placeholder = self.app.art.placeholder()
+                    screen.blit(placeholder, placeholder.get_rect(midbottom=foot))
                 if not self.outcome and actor.state in ("suspicious", "search", "chase"):
                     cue = "!" if actor.state == "chase" else "?"
-                    label(screen, cue, (foot[0], foot[1] - 66 - bob), 28, AMBER, True)
+                    label(screen, cue, (foot[0], foot[1] - 66), 28, AMBER, True)
             else:
                 frame = self.app.art.actor(actor.clip, actor.direction, actor.age, height, bool(self.outcome))
                 screen.blit(frame, frame.get_rect(midbottom=foot))
@@ -779,6 +1082,8 @@ class Hall:
             if rounded > 0:
                 surface.set_alpha(rounded)
                 screen.blit(surface, self.project(room.fog_rect.topleft))
+        if self.dog_caught_active:
+            self.draw_dog_caught_effect(screen)
         screen.set_clip(None)
 
         message = self.message if self.message_time > 0 else ""
@@ -794,3 +1099,61 @@ class Hall:
             for i, line in enumerate(lines):
                 label(screen, line, (banner.centerx, banner.y + 18 + i * 20), 23, center=True)
         self.hud.draw(screen, None if self.outcome else self.sprint)
+
+    def _draw_smoke_ring(self, screen, center_x, center_y, foreground):
+        if not self.dog_smoke:
+            return
+        age = self.dog_caught_age
+        for puff in self.dog_smoke_puffs:
+            if puff.get("foreground", False) != foreground:
+                continue
+            local_age = age - puff["delay"]
+            if local_age <= 0.0 or local_age >= puff["duration"]:
+                continue
+            progress = local_age / puff["duration"]
+            ease = 1.0 - (1.0 - progress) ** 2.3
+            radius = puff["start_radius"] + puff["travel"] * ease
+            px = center_x + math.cos(puff["angle"]) * radius
+            py = center_y + math.sin(puff["angle"]) * radius * 0.84
+            scale = puff["start_scale"] + (puff["end_scale"] - puff["start_scale"]) * ease
+            fade_in = min(1.0, progress / 0.12)
+            fade_out = (1.0 - progress) ** 1.45
+            alpha = round(puff["peak_alpha"] * fade_in * fade_out)
+            if alpha <= 2:
+                continue
+            template = self.dog_smoke[puff["variant"] % len(self.dog_smoke)]
+            pw = max(2, round(template.get_width() * scale))
+            ph = max(2, round(template.get_height() * scale))
+            scaled_puff = pg.transform.smoothscale(template, (pw, ph))
+            faded_puff = alpha_scaled(scaled_puff, alpha)
+            screen.blit(faded_puff, faded_puff.get_rect(center=(round(px), round(py))))
+
+    def draw_dog_caught_effect(self, screen):
+        """Render the 360-degree cartoon smoke ring and popping/rumbling dog_caught_effect cloud."""
+        center_x, center_y = self.project((self.dog_caught_point.x, self.dog_caught_point.y - 24))
+        age = self.dog_caught_age
+        self._draw_smoke_ring(screen, center_x, center_y, foreground=False)
+
+        if self.dog_caught_art is not None:
+            base_surface, (anchor_rx, anchor_ry) = self.dog_caught_art
+            if age < 0.20:
+                t = max(0.0, age / 0.20)
+                ease_out = 1.0 - (1.0 - t) ** 3
+                scale = 0.50 + 0.50 * ease_out + 0.06 * math.sin(t * math.pi)
+            else:
+                scale = 1.0 + 0.018 * math.sin((age - 0.20) * 16.0)
+            shake_x = round(math.sin(age * 62.0) * 2.6)
+            shake_y = round(math.cos(age * 79.0) * 2.2)
+            ew = max(4, round(base_surface.get_width() * scale))
+            eh = max(4, round(base_surface.get_height() * scale))
+            cloud = pg.transform.smoothscale(base_surface, (ew, eh))
+            draw_rect = pg.Rect(
+                center_x + shake_x - round(ew * anchor_rx),
+                center_y + shake_y - round(eh * anchor_ry),
+                ew,
+                eh,
+            )
+            draw_rect.clamp_ip(VIEW.inflate(-8, -8))
+            screen.blit(cloud, draw_rect)
+
+        self._draw_smoke_ring(screen, center_x, center_y, foreground=True)
