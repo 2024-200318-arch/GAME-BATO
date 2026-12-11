@@ -16,9 +16,6 @@ ROOM_DOORS = {
     1: "ENVIRONMENT/SENATE HALLWAY/Door_East.png",
 }
 PARKING = "ENVIRONMENT/SENATE PARKING HALL/Senate Parking Garage Blueprint.png"
-START = "LANDING PAGE/START OF THE GAME.png"
-LEVEL = "LANDING PAGE/LEVEL.png"
-STORY = "LANDING PAGE/FIRST LEVEL STORYLINE.png"
 DOOR = "ENVIRONMENT/LEVEL 1/OBJECTS/2. Door.png"
 PAGE = "ENVIRONMENT/LEVEL 1/OBJECTS/top_secret_document.png"
 RGB_MASKS = (0x00FF0000, 0x0000FF00, 0x000000FF, 0)
@@ -43,7 +40,7 @@ class Art:
         self.images = {}
         self.clips = {}
         self.scales = {}
-        for name in (MAP, PARKING, START, LEVEL, STORY, PAGE):
+        for name in (MAP, PARKING, PAGE):
             self.load(name)
         player = "MAIN CHARACTER"
         guard = "CAPTORS"
