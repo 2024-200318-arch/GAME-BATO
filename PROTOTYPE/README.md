@@ -39,13 +39,13 @@ With Pygame already installed, run `python main.py`. Assets resolve from the scr
 | E near the exit | Start the escape animation with any document count |
 | Esc | Go back, pause or resume, or quit from the title screen |
 
-Touch each floating TOP SECRET folder to pick up a page, in any order. The exit is marked at the north end of the hallway. The upper west storage room opens onto the main hall through the blue threshold. If the guard catches you, Retry starts a fresh attempt directly in the hall. Selecting Senate Hall from the level map always opens the story, including on replay.
+Touch each floating TOP SECRET folder to pick up a page, in any order. The exit is marked at the north end of the hallway. Six automatic doors connect the side rooms to the hall. Approach from either side to open them. The upper double doorway is the exit. If the guard catches you, Retry starts a fresh attempt directly in the hall. Selecting Senate Hall from the level map always opens the story, including on replay.
 
 Click the gold play icon to pause or resume, and the bag icon to view recovered documents. The TOP SECRET folder fills with color from the bottom on every pickup. A fully colored folder means you have all four pages.
 
 The WASD display follows the letter keys. The shoe drains counter-clockwise while you sprint and refills clockwise during cooldown. Each second spent sprinting takes one second to recharge. Releasing Shift or stopping movement ends a sprint. Walking is available during cooldown. Pausing or opening the bag freezes the timers, and retry restores full sprint.
 
-The captor's green cone shows where he can see. Yellow and `?` mean he has spotted you. Break line of sight before the 0.8-second suspicion timer ends to avoid a chase. Red and `!` indicate pursuit. The captor returns to patrol after three seconds without sight of you. Walls and solid furniture block the cone.
+The captor's green cone shows where he can see. The captor's feet follow the dotted loop, and the current or upcoming leg turns red. The dots turn white during suspicion, pursuit, and the return to the loop. Yellow and `?` mean he has spotted you. Break line of sight before the 0.8-second suspicion timer ends to avoid a chase. A red cone and `!` indicate pursuit. The captor starts returning to the nearest reachable patrol dot after three seconds without sight of you. Walls and solid furniture block the cone.
 
 Both kinds of successful escape clear Senate Hall and make Parking Lot available as Coming Soon. The results screen shows **PERFECT** for a 3/3 escape, **SUCCESS** for a 1/3 or 2/3 escape, and **FAILED** after capture. Only escape results enable Next. Press Enter or Space to skip the results reveal. Menu returns to level select and Retry starts a fresh attempt.
 
@@ -65,7 +65,9 @@ The local `data/progress.json` save tracks completion, PERFECT, fastest successf
 | `controls_hud.py` | Animated WASD and Shift keycaps and radial shoe indicator |
 | `sprint.py` | Sprint capacity and cooldown state shared by movement and the HUD |
 | `level_result.py`, `results.py`, `results_art.py` | Frozen clear results, animated result scene, and cached artwork |
-| `level_data.py` | Editable map geometry, patrol, spawn points, pages, and vision settings |
+| `level_data.py` | Room bounds, floor checkpoints, door openings, wall and furniture footprints, foreground outlines, and fixed gameplay positions |
+| `navigation.py` | Shared feet-level movement, footprint flood fill, and captor routing |
+| `hall_art.py` | Foreground masks extracted from the revised map at runtime |
 | `vision.py` | Captor detection, obstacle shadows, and cached cone artwork |
 | `verify.py` | Automated playthrough and regression checks using the SDL dummy display by default |
 | `MAIN CHARACTER/`, `CAPTORS/`, `ENVIRONMENT/` | Original artwork from the ZIP and the three supplied `CAPTORS/VISION/` PNGs |
@@ -75,6 +77,18 @@ The keycaps are drawn in Pygame. The shoe is extracted from `BUTTON MOCKUP.png` 
 The results screen uses the supplied Guard, Clock, and Folder PNGs in `UI/RESULTS/`, the existing victory sprites, and the logo and column artwork from `SUCCESS SCREEN.png`. The panel, buttons, rays, and check stamps are drawn in Pygame.
 
 FAILED uses the caught character, logo, and columns from the existing artwork in `UI/RESULTS/INCOMPLETE/`. PERFECT and SUCCESS use the victory character and gold results panel. Missed qualifications use the supplied monochrome icons.
+
+## Senate Hall layout
+
+Six rooms connect to the main hall. The west side contains West Storage, Records Archive, and Executive Office. The east side contains Administrative Office, Conference, and Equipment Storage. The north double doorway is the exit.
+
+In `level_data.py`, author room bounds, doorway bounds, wall and furniture rectangles, and foreground outlines against the revised 1448 × 1086 artwork. Rectangles use left, top, right, and bottom edges. Floor checkpoints identify open interior areas that the verification suite must reach. The conversion to 1133 × 850 world pixels happens in the level configuration and renderer, independently of the window size. The player spawn, pickups, and exit are expressed directly in world pixels.
+
+The patrol segments use marked points measured on the artwork and native-pixel connectors at the north and south ends. The game converts those points to world pixels and uses them for both movement and rendering. The map loader restores the floor under the original painted marks in memory so the game can recolor each dot.
+
+Press **F3** in gameplay to toggle the development overlay. Walls are red, furniture is orange, entrances are green, the player is blue, and the captor and the full patrol loop are purple. Green grid dots show the connected walking area, red dots show blocked positions, and yellow dots identify clear points beyond the connected area. The display includes room boundaries and the current player and mouse world coordinates. Each attempt starts with the overlay off.
+
+Door trigger areas appear in yellow, blocked door thresholds in pink, and uncollected documents as gold circles. The navigation grid shows routes with automatic doors available. Both actors open them from either side. A door stays open near either actor and closes one second after the area clears. It opens and closes in 0.25 seconds. The blocker remains until the leaf is nearly open and controls both movement and sight.
 
 ## Sprite layouts
 
@@ -94,7 +108,7 @@ The four-direction source order is down, left, right, up. The first and second c
 
 ## Asset gaps and temporary visuals
 
-The attached ZIP provides the overhead environment and furniture baked into it. It includes a parking blueprint used on the selection screen. Gameplay uses the central hall and connected west storage room. The surrounding rooms are visible scenery.
+Gameplay loads `ENVIRONMENT/SENATE HALLWAY/Senate_Hallway_Playable.png`, the working background derived from the approved `Senate_Hallway_Revised.png`. The approved image is byte-for-byte as supplied. `Senate_Hallway_Previous.png` backs up the preceding revision. `Door_West.png` and `Door_East.png` are nine-frame transparent animations based on the wooden panels and brass hardware in the approved map. The runtime background clears the painted leaves, shortens the shelf by the archive entrance, and gives the equipment rack more clearance. Traced masks provide occlusion at selected walls and furniture.
 
 These requested standalone files are absent from the ZIP:
 
@@ -103,7 +117,7 @@ These requested standalone files are absent from the ZIP:
 | `LANDING PAGE/START OF THE GAME.png` | Temporary title screen built with the supplied hallway and protagonist |
 | `LANDING PAGE/LEVEL.png` | Temporary interactive map with all five markers |
 | `LANDING PAGE/FIRST LEVEL STORYLINE.png` | Temporary four-panel story made from supplied art |
-| `ENVIRONMENT/LEVEL 1/PLACE/SENATE HALLWAY.png` | Supplied `ENVIRONMENT/SENATE HALLWAY/Cartoon Senate Hallway Game Map.png` |
+| `ENVIRONMENT/LEVEL 1/PLACE/SENATE HALLWAY.png` | Revised `ENVIRONMENT/SENATE HALLWAY/Senate_Hallway_Playable.png`, derived from the approved image |
 | `ENVIRONMENT/LEVEL 1/OBJECTS/1. Wall sprite.png` | Painted into the supplied map |
 | `ENVIRONMENT/LEVEL 1/OBJECTS/2. Door.png` | Painted north doors with an EXIT marker |
 | `ENVIRONMENT/LEVEL 1/OBJECTS/3. Desk.png` | Painted into the supplied map |
@@ -122,4 +136,4 @@ The artwork-based menu controls use configurable proportional regions. Those reg
 python verify.py
 ```
 
-The check exercises mouse and keyboard scene transitions, three window sizes, movement in all eight directions, speed and animation selection, collision, active guard pursuit and defeat, a full four-page escape under live patrol, restart, and progress persistence. It uses a temporary save.
+The check exercises mouse and keyboard scene transitions, window resizing, eight-directional movement, and wall and furniture collision. It verifies automatic movement and sight blockers on all six doors, flood-fills multiple checkpoints per room, and exercises entry and return to the exit using live door timing. It also checks exact patrol alignment and corner stops, dot colors during camera movement, pursuit through a doorway, rejoining the patrol route, obstruction of detection and the visible cone, foreground depth for both actors, F3, a full four-page escape under live patrol, restart, and progress persistence. It uses a temporary save.
