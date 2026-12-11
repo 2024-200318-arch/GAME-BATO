@@ -21,6 +21,7 @@ __MACOSX/
 build/
 dist/
 *.spec
+!/GAME_BATO.spec
 *.log
 *.tmp
 *.bak

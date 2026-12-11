@@ -3,6 +3,7 @@ from array import array
 import math
 import os
 from pathlib import Path
+import sys
 from tempfile import TemporaryDirectory
 import warnings
 from unittest.mock import patch
@@ -26,6 +27,7 @@ from main import App
 from navigation import advance, body
 from progress import LevelProgress, read_progress, write_progress
 from results import CELEBRATION_START
+from runtime import default_save_path
 from sprint import SprintState
 from vision import DIRECTIONS, can_see
 
@@ -2221,8 +2223,38 @@ def verify_pause_overlay(app):
     print("PASS: Pause artwork, pop-in, frozen gameplay, and all four controls across three levels and window sizes")
 
 
+def verify_release_storage(directory):
+    if sys.platform != "win32":
+        return
+    source_root = directory / "PROTOTYPE"
+    legacy = source_root / "data"
+    legacy.mkdir(parents=True)
+    (legacy / "progress.json").write_text('{"senate_hall_completed": true}', encoding="utf-8")
+    (legacy / "audio.json").write_text('{"music_volume": 0.4}', encoding="utf-8")
+    local_data = directory / "local"
+    destination = local_data / "GAME BATO" / "progress.json"
+    with patch.dict(os.environ, {"LOCALAPPDATA": str(local_data)}):
+        assert default_save_path(source_root) == destination
+        assert read_progress(destination).completed
+        settings = destination.with_name("audio.json")
+        assert settings.read_bytes() == (legacy / "audio.json").read_bytes()
+        settings.write_text('{"music_volume": 0.2}', encoding="utf-8")
+        assert default_save_path(source_root) == destination
+        assert settings.read_text(encoding="utf-8") == '{"music_volume": 0.2}'
+
+        extraction = directory / "_MEI12345"
+        with patch.object(sys, "frozen", True, create=True), patch.object(
+            sys, "executable", str(directory / "relocated" / "GAME BA'TO.exe")
+        ):
+            assert default_save_path(extraction) == destination
+            assert read_progress(destination).completed
+        assert not extraction.exists()
+    print("PASS: Windows saves migrate once and persist outside the unpacked executable")
+
+
 def verify(save):
     verify_qualifications()
+    verify_release_storage(save.parent / "release-storage")
     legacy = save.with_name("legacy.json")
     legacy.write_text('{"senate_hall_completed": true, "parking_lot": "coming_soon"}', encoding="utf-8")
     assert read_progress(legacy) == LevelProgress(completed=True, perfect=True, best_score=3, highest_document_count=4)

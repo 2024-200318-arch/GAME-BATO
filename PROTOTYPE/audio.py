@@ -3,8 +3,10 @@ from array import array
 from collections import defaultdict, deque
 from enum import Enum, auto
 import json
+import logging
 import os
 from pathlib import Path
+import sys
 from tempfile import NamedTemporaryFile
 import warnings
 
@@ -12,6 +14,8 @@ import pygame as pg
 
 from assets import ROOT
 from hearing import FootstepCadence
+
+logger = logging.getLogger(__name__)
 
 LEVEL_START = "level_start"
 STANDARD_CAPTOR_ALERT = "captor_alert"
@@ -152,6 +156,7 @@ class AudioManager:
         if self.footstep_debug:
             self.step_sources = {}
             self.step_trigger_count = 0
+            self.step_log = logger.info if getattr(sys, "frozen", False) else print
         try:
             if pg.mixer.get_init() is None:
                 pg.mixer.init(size=-16)
@@ -161,7 +166,9 @@ class AudioManager:
                 pg.mixer.set_num_channels(minimum_channels)
             pg.mixer.set_reserved(len(private))
             self.channels = {name: pg.mixer.Channel(index) for index, name in enumerate(private)}
-        except pg.error:
+        except pg.error as error:
+            if getattr(sys, "frozen", False):
+                logger.warning("Could not open the audio mixer: %s", error)
             return
         fallback = directory / "official" / f"{STANDARD_CAPTOR_ALERT}.wav"
         for cue, gain in CUE_VOLUMES.items():
@@ -171,6 +178,8 @@ class AudioManager:
             try:
                 sound = pg.mixer.Sound(str(source))
             except (OSError, pg.error) as exc:
+                if getattr(sys, "frozen", False):
+                    logger.warning("Could not load sound %s: %s", cue, exc)
                 if cue not in CUSTOM_ALERT_CHANNELS or source == fallback:
                     continue
                 warnings.warn(f"Could not load {source}: {exc}. Using the standard captor alert.", stacklevel=2)
@@ -289,6 +298,8 @@ class AudioManager:
             channel.play(sound, loops=0)
         self.next_variant[cue] = (index + 1) % len(clips)
         self.playing[cue] = channel, sound, attenuation
+        if self.footstep_debug and cue in ALERT_CUES:
+            self.step_log(f"[alert] Playing {cue}")
         if cue == "ui_hover":
             self.last_hover = now
         if cue == LEVEL_START:
@@ -308,7 +319,7 @@ class AudioManager:
             self.step_cue = cue
             self.step_pending = False
             if self.footstep_debug and cue is None:
-                print(f"[footsteps] movement=stopped displacement={displacement} sprint={sprint_state}")
+                self.step_log(f"[footsteps] movement=stopped displacement={displacement} sprint={sprint_state}")
         if cue is not None and self.step_cadence[cue].step(sprint_time or walking_time):
             self.step_pending = True
         if not self.step_pending:
@@ -324,9 +335,9 @@ class AudioManager:
             movement = "sprint" if sprint_time else "walk"
             busy = played.get_busy()
             gain = played.get_volume() * self.clips[cue][sample - 1].get_volume()
-            print(f"[footsteps] movement={movement} displacement={displacement} sprint={sprint_state} "
-                  f"trigger={self.step_trigger_count} clip={cue}_{sample:02} channel=step/0 busy={busy} "
-                  f"gain={gain:.3f} bgm={self.music_output_gain:.3f} source={self.step_sources[cue]}")
+            self.step_log(f"[footsteps] movement={movement} displacement={displacement} sprint={sprint_state} "
+                          f"trigger={self.step_trigger_count} clip={cue}_{sample:02} channel=step/0 busy={busy} "
+                          f"gain={gain:.3f} bgm={self.music_output_gain:.3f} source={self.step_sources[cue]}")
 
     def stop_footsteps(self):
         channel = self.channels.get("step")
@@ -449,9 +460,12 @@ class AudioManager:
             pg.mixer.music.load(str(path))
             self.apply_music_volume()
             pg.mixer.music.play(loops=-1)
-        except (OSError, pg.error):
+        except (OSError, pg.error) as error:
+            if getattr(sys, "frozen", False):
+                logger.warning("Could not play music %s: %s", track, error)
             return
         self.music_track = track
+        logger.info("Playing music %s", track)
 
     def update_music(self, dt):
         if pg.mixer.get_init() is None:

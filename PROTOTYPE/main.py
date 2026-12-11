@@ -1,6 +1,13 @@
 """GAME BA'TO desktop entry point."""
 from functools import partial
+import logging
 import os
+import sys
+
+from runtime import configure_frozen_logging, default_save_path
+
+if __name__ == "__main__" and getattr(sys, "frozen", False):
+    configure_frozen_logging()
 
 import pygame as pg
 
@@ -23,7 +30,7 @@ class App:
         pg.display.set_caption(GAME_TITLE)
         self.canvas = opaque_surface((WIDTH, HEIGHT))
         self.art = Art()
-        self.save_path = save_path if save_path is not None else ROOT / "data" / "progress.json"
+        self.save_path = save_path if save_path is not None else default_save_path(ROOT)
         self.audio = AudioManager(settings_path=self.save_path.with_name("audio.json"))
         self.hud_art = HUDArt(self.art, self.canvas.get_size())
         self.results_art = {}
@@ -36,6 +43,7 @@ class App:
         self.current_level = "senate_hall"
         self.unlock_pending = False
         self.show("landing")
+        logging.info("Game window ready. Mixer %s; loaded %d sound cues.", pg.mixer.get_init(), len(self.audio.clips))
 
     def show(self, name, level_id=None):
         if level_id is not None:
@@ -61,6 +69,7 @@ class App:
         self.audio.start_level_music(
             getattr(level, "music_track", None), getattr(level, "chase_music_track", None)
         )
+        logging.info("Started level %s", self.current_level)
 
     def restart_level(self):
         self.start_level(self.level_factory)
