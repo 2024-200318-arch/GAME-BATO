@@ -1,6 +1,17 @@
-"""Native artwork geometry for the 1535 x 1024 Senate Hall."""
+"""Level definitions, collision geometry, patrol routes, and vision settings."""
 from dataclasses import dataclass
 
+import pygame as pg
+
+LEVEL_1_MAP = "ENVIRONMENT/SENATE HALLWAY/Senate_Hallway_Playable.png"
+LEVEL_2_MAP = "assets/level_2/parking_lot_map.png"
+DOG_IDLE_SHEET = "assets/level_2/dog/dog_idle_8dir.png"
+DOG_WALK_SHEET = "assets/level_2/dog/dog_walk_8dir.png"
+DOG_RUN_SHEET = "assets/level_2/dog/dog_run_8dir.png"
+CAUGHT_EFFECT = "assets/level_2/dog/dog_caught_effect.png"
+DOG_CAUGHT_EFFECT = CAUGHT_EFFECT
+
+# Native artwork geometry for the 1535 x 1024 Senate Hall.
 ART_SIZE = (1535, 1024)
 SIZE = (1279, 853)
 
@@ -80,6 +91,82 @@ DOORWAYS = (
     Doorway("Administrative Office", (1025, 161, 1082, 244), (1043, 161), 1),
     Doorway("Conference", (972, 440, 1083, 535), (1043, 440), 1),
     Doorway("Equipment Storage", (972, 759, 1083, 853), (1043, 759), 1),
+)
+
+# Level 2 (Parking Lot) geometry in the native 1344 x 756 artwork.
+PARKING_SIZE = (1344, 756)
+PARKING_SPAWN = (1226, 668)
+PARKING_EXIT = (674, 128)
+PARKING_PAGES = {
+    "parking_page_01": (1192, 468),
+    "parking_page_02": (1224, 306),
+    "parking_page_03": (152, 292),
+    "parking_page_04": (130, 660),
+}
+PARKING_WALLS = (
+    # Outer bounds
+    (0, 0, 34, 756),
+    (1310, 0, 34, 756),
+    (0, 700, 1344, 56),
+    # Sealed top-row decorative rooms (CCTV, Top Storage, Office, Restrooms), tollbooths, and exit barrier arm
+    (0, 0, 495, 182),
+    (495, 0, 121, 162),
+    (616, 0, 118, 114),
+    (734, 0, 126, 162),
+    (860, 0, 484, 182),
+    # Left enterable rooms (Generator, Caged Storage, Janitor) dividers & doorway walls
+    (34, 344, 176, 26),
+    (34, 522, 176, 18),
+    (182, 182, 16, 80),
+    (182, 326, 28, 42),
+    (194, 368, 16, 40),
+    (194, 472, 16, 66),
+    (194, 538, 16, 44),
+    (194, 644, 16, 62),
+    # Right enterable rooms (Box Storage, Breakroom, Senate Entrance) dividers & doorway walls
+    (1128, 338, 184, 18),
+    (1128, 524, 184, 20),
+    (1128, 182, 16, 68),
+    (1128, 314, 16, 42),
+    (1128, 356, 16, 38),
+    (1128, 458, 16, 86),
+    (1128, 544, 16, 38),
+    (1128, 644, 16, 62),
+)
+PARKING_OBSTACLES = (
+    # 12 concrete pillars (4 columns x 3 rows)
+    (345, 246, 38, 68), (568, 246, 38, 68), (747, 246, 38, 68), (975, 246, 38, 68),
+    (345, 374, 38, 68), (568, 374, 38, 68), (747, 374, 38, 68), (975, 374, 38, 68),
+    (345, 504, 38, 68), (568, 504, 38, 68), (747, 504, 38, 68), (975, 504, 38, 68),
+    # 11 parked cars across the 6 parking bays
+    (406, 248, 134, 66),
+    (402, 378, 56, 82), (486, 376, 58, 84),
+    (402, 512, 56, 82), (486, 510, 58, 84),
+    (816, 244, 58, 84), (900, 250, 56, 78),
+    (808, 378, 64, 84), (902, 384, 56, 78),
+    (816, 512, 56, 82), (900, 508, 58, 86),
+)
+PARKING_DOG_SPAWN = (278, 536)
+PARKING_DOG_PATROL = ((278, 224), (278, 634))
+PARKING_GUARD_SPAWN = (1070, 348)
+PARKING_GUARD_PATROL = ((1070, 634), (1070, 224))
+PARKING_LANE_DOT_YS = (
+    242.5, 264.5, 286.0, 307.5, 329.5, 349.5, 370.5, 392.5, 415.5,
+    437.0, 458.5, 515.5, 537.0, 558.5, 578.5, 600.0, 621.5,
+)
+PARKING_RETURN_HUBS = (
+    # Open lane intersections and doorway thresholds for unobstructed guard return routing
+    (278, 214), (278, 294), (278, 344), (278, 440), (278, 476), (278, 613), (278, 636),
+    (656, 214), (656, 344), (656, 476), (656, 636),
+    (692, 214), (692, 344), (692, 476), (692, 636),
+    (1070, 214), (1070, 282), (1070, 344), (1070, 426), (1070, 476), (1070, 613), (1070, 636),
+    # Room doorway mouths (inside & outside each of the 6 side rooms)
+    (160, 294), (224, 294),
+    (160, 440), (228, 440),
+    (160, 613), (228, 613),
+    (1168, 282), (1106, 282),
+    (1168, 426), (1106, 426),
+    (1168, 613), (1106, 613),
 )
 
 WALLS = tuple(map(world_rect, (
@@ -164,16 +251,217 @@ MAX_SPRINT_DURATION = 4.0
 SPRINT_COOLDOWN_PER_SECOND = 1.0
 PATROL_SPEED = 82
 CHASE_SPEED = 135
+DOG_PATROL_SPEED = 96
+DOG_CHASE_SPEED = 212
+DOG_ALERT_SECONDS = .25
+DOG_SEARCH_SECONDS = 1.75
+DOG_REPATH_SECONDS = .22
+DOG_TURN_PAUSE = .75
+DOG_WALK_FRAME_SECONDS = .12
+DOG_RUN_FRAME_SECONDS = .08
+CAUGHT_SECONDS = 1.05
+DOG_CAUGHT_SECONDS = CAUGHT_SECONDS
 VISION_ANGLE = 65
 VISION_DISTANCE = 180
 SUSPICION_SECONDS = .8
 LOST_SIGHT_SECONDS = 3
+ROOM_FADE_SECONDS = .28
 DOOR_TRIGGER = 45
 DOOR_OPEN_TIME = .25
 DOOR_CLOSE_TIME = .25
 DOOR_CLOSE_DELAY = 1.0
+SWING_DOOR_PROXIMITY = 54.0
+SWING_DOOR_OPEN_OMEGA = 16.0
+SWING_DOOR_CLOSE_OMEGA = 14.5
 VISION_STYLES = {
     "patrol": ("patrol_green.png", (104, 238, 62, 78)),
     "suspicious": ("suspicious_yellow.png", (255, 212, 45, 78)),
     "chase": ("alert_red.png", (255, 65, 55, 78)),
 }
+
+
+@dataclass(frozen=True)
+class RoomZone:
+    name: str
+    fog_rect: pg.Rect
+    trigger_rect: pg.Rect
+
+
+@dataclass(frozen=True)
+class SwingingDoorSpec:
+    name: str
+    hinge: tuple[float, float]
+    length: float
+    thickness: float = 10.0
+    closed_angle: float = 90.0
+    max_swing: float = 90.0
+    threshold_rect: tuple[int, int, int, int] = (0, 0, 0, 0)
+    proximity_radius: float = SWING_DOOR_PROXIMITY
+    interior_normal: tuple[float, float] = (-1.0, 0.0)
+    threshold_color: tuple[int, int, int] = (56, 44, 37)
+    threshold_trim_color: tuple[int, int, int] = (34, 26, 21)
+    wood_color: tuple[int, int, int] = (198, 108, 56)
+    wood_highlight: tuple[int, int, int] = (234, 158, 96)
+    outline_color: tuple[int, int, int] = (34, 15, 7)
+    light_color: tuple[int, int, int] = (255, 218, 130)
+
+
+@dataclass(frozen=True)
+class GuardPlan:
+    spawn: tuple[int, int]
+    patrol: tuple[tuple[int, int], ...]
+    initial_heading: int = 90
+    threshold: tuple[tuple[int, int], tuple[int, int]] | None = None
+    kind: str = "guard"
+    lane_x: int | None = None
+    lane_dot_ys: tuple[float, ...] = ()
+    patrol_segments: tuple[tuple[tuple[int, int], ...], ...] | None = None
+
+
+@dataclass(frozen=True)
+class LevelConfig:
+    level_id: str
+    title: str
+    map_path: str
+    size: tuple[int, int]
+    spawn: tuple[int, int]
+    exit: tuple[int, int]
+    exit_radius: int
+    show_door_art: bool
+    pages: dict[str, tuple[int, int]]
+    walls: tuple[tuple[int, int, int, int], ...]
+    furniture: tuple[tuple[int, int, int, int], ...]
+    guards: tuple[GuardPlan, ...]
+    rooms: tuple[RoomZone, ...] = ()
+    swinging_doors: tuple[SwingingDoorSpec, ...] = ()
+    return_hubs: tuple[tuple[int, int], ...] = ()
+    doorways: tuple[Doorway, ...] = ()
+    patrol_dots: tuple[tuple[int, int], ...] = ()
+    use_hall_layers: bool = False
+    background_color: str = "#533629"
+
+
+PARKING_ROOMS = (
+    RoomZone("generator", pg.Rect(33, 180, 151, 166), pg.Rect(33, 180, 178, 166)),
+    RoomZone("caged_storage", pg.Rect(33, 369, 162, 154), pg.Rect(33, 369, 188, 154)),
+    RoomZone("janitor", pg.Rect(33, 539, 162, 162), pg.Rect(33, 539, 188, 162)),
+    RoomZone("box_storage", pg.Rect(1143, 180, 168, 159), pg.Rect(1118, 180, 193, 159)),
+    RoomZone("breakroom", pg.Rect(1143, 355, 168, 170), pg.Rect(1118, 355, 193, 170)),
+    RoomZone("senate_entrance", pg.Rect(1143, 543, 168, 158), pg.Rect(1118, 543, 193, 158)),
+)
+
+PARKING_SWINGING_DOORS = (
+    SwingingDoorSpec(
+        "generator",
+        hinge=(192.0, 262.0),
+        length=63.0,
+        thickness=10.0,
+        closed_angle=90.0,
+        max_swing=90.0,
+        threshold_rect=(184, 261, 27, 65),
+        interior_normal=(-1.0, 0.0),
+    ),
+    SwingingDoorSpec(
+        "caged_storage",
+        hinge=(203.0, 409.0),
+        length=62.0,
+        thickness=10.0,
+        closed_angle=90.0,
+        max_swing=90.0,
+        threshold_rect=(196, 408, 26, 64),
+        interior_normal=(-1.0, 0.0),
+    ),
+    SwingingDoorSpec(
+        "janitor",
+        hinge=(203.0, 581.0),
+        length=62.0,
+        thickness=10.0,
+        closed_angle=90.0,
+        max_swing=90.0,
+        threshold_rect=(196, 580, 26, 64),
+        interior_normal=(-1.0, 0.0),
+    ),
+    SwingingDoorSpec(
+        "box_storage",
+        hinge=(1134.0, 250.0),
+        length=62.0,
+        thickness=10.0,
+        closed_angle=90.0,
+        max_swing=90.0,
+        threshold_rect=(1117, 249, 25, 64),
+        interior_normal=(1.0, 0.0),
+    ),
+    SwingingDoorSpec(
+        "breakroom",
+        hinge=(1134.0, 395.0),
+        length=61.0,
+        thickness=10.0,
+        closed_angle=90.0,
+        max_swing=90.0,
+        threshold_rect=(1117, 394, 25, 63),
+        interior_normal=(1.0, 0.0),
+    ),
+    SwingingDoorSpec(
+        "senate_entrance",
+        hinge=(1134.0, 581.0),
+        length=62.0,
+        thickness=10.0,
+        closed_angle=90.0,
+        max_swing=90.0,
+        threshold_rect=(1117, 580, 25, 64),
+        interior_normal=(1.0, 0.0),
+    ),
+)
+
+LEVEL_CONFIGS = {
+    "senate_hall": LevelConfig(
+        level_id="senate_hall",
+        title="Senate Hall",
+        map_path=LEVEL_1_MAP,
+        size=SIZE,
+        spawn=SPAWN,
+        exit=EXIT,
+        exit_radius=53,
+        show_door_art=False,
+        pages=PAGES,
+        walls=WALLS,
+        furniture=FURNITURE,
+        guards=(GuardPlan(GUARD_SPAWN, PATROL_DOTS, 90, patrol_segments=PATROL_SEGMENTS),),
+        swinging_doors=(),
+        doorways=DOORWAYS,
+        patrol_dots=PATROL_DOTS,
+        use_hall_layers=True,
+        background_color="#533629",
+    ),
+    "parking_lot": LevelConfig(
+        level_id="parking_lot",
+        title="Parking Lot",
+        map_path=LEVEL_2_MAP,
+        size=PARKING_SIZE,
+        spawn=PARKING_SPAWN,
+        exit=PARKING_EXIT,
+        exit_radius=58,
+        show_door_art=False,
+        pages=PARKING_PAGES,
+        walls=PARKING_WALLS,
+        furniture=PARKING_OBSTACLES,
+        guards=(
+            GuardPlan(
+                PARKING_GUARD_SPAWN, PARKING_GUARD_PATROL, 90,
+                kind="guard", lane_x=1070, lane_dot_ys=PARKING_LANE_DOT_YS,
+            ),
+            GuardPlan(
+                PARKING_DOG_SPAWN, PARKING_DOG_PATROL, 270,
+                kind="dog", lane_x=278, lane_dot_ys=PARKING_LANE_DOT_YS,
+            ),
+        ),
+        rooms=PARKING_ROOMS,
+        swinging_doors=PARKING_SWINGING_DOORS,
+        return_hubs=PARKING_RETURN_HUBS,
+        background_color="#23201e",
+    ),
+}
+
+
+def get_level(level_id="senate_hall"):
+    return LEVEL_CONFIGS[level_id]

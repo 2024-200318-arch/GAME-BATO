@@ -3,7 +3,7 @@ import math
 
 import pygame as pg
 
-from assets import GAME_TITLE, fitted
+from assets import GAME_TITLE, fitted, opaque_surface
 from level_result import ResultType
 
 ART_DIR = "UI/RESULTS"
@@ -30,6 +30,23 @@ def text(value, size, color="#fff0cb", italic=False):
 
 def place(target, image, center):
     target.blit(image, image.get_rect(center=center))
+
+
+def blit_alpha(target, image, dest, alpha):
+    """Blit a per-pixel SRCALPHA surface modulated by alpha without surface.set_alpha()."""
+    clamped = max(0, min(255, round(alpha)))
+    if clamped <= 0:
+        return
+    if clamped >= 255:
+        target.blit(image, dest)
+        return
+    modulated = image.copy()
+    modulated.fill((255, 255, 255, clamped), special_flags=pg.BLEND_RGBA_MULT)
+    target.blit(modulated, dest)
+
+
+def place_alpha(target, image, center, alpha):
+    blit_alpha(target, image, image.get_rect(center=center), alpha)
 
 
 def plate(target, rect, color, cut):
@@ -97,7 +114,7 @@ def logo_art(reference):
 
 def background(reference, size):
     width, height = size
-    canvas = pg.Surface(size).convert()
+    canvas = opaque_surface(size)
     for y in range(height):
         floor = max(0, (y - 480) / (height - 480))
         color = pg.Color("#103638").lerp(pg.Color("#031719"), y / height)
@@ -261,8 +278,8 @@ class ResultsArt:
             bright.fill((15, 11, 5), special_flags=pg.BLEND_RGB_ADD)
             self.hover_buttons.append(pg.transform.rotozoom(bright, 0, 1.05))
             self.pressed_buttons.append(pg.transform.rotozoom(bright, 0, .96))
-        self.disabled_next = pg.transform.grayscale(self.buttons[2])
-        self.disabled_next.set_alpha(155)
+        self.disabled_next = pg.transform.grayscale(self.buttons[2]).convert_alpha()
+        self.disabled_next.fill((255, 255, 255, 155), special_flags=pg.BLEND_RGBA_MULT)
         self.stamps = stamp_art()
         self.button_glow = glow(69, (255, 182, 54))
         self.retry_glow = glow(84, (255, 60, 77)) if captured else self.button_glow

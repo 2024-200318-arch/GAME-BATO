@@ -35,8 +35,10 @@ def key_art(text, width, progress, font):
     pg.draw.line(surface, (255, 249, 232), (face.x + 17, face.y + 7), (face.right - 17, face.y + 7), 2)
     image = font.render(text, True, "#2b211b")
     surface.blit(image, image.get_rect(center=face.center))
-    surface = pg.transform.smoothscale(surface, (width + 8, KEY_SIZE + 8))
-    surface.set_alpha(round(209 + 46 * progress))
+    surface = pg.transform.smoothscale(surface, (width + 8, KEY_SIZE + 8)).convert_alpha()
+    key_alpha = round(209 + 46 * progress)
+    if key_alpha < 255:
+        surface.fill((255, 255, 255, key_alpha), special_flags=pg.BLEND_RGBA_MULT)
     return surface
 
 
@@ -72,9 +74,9 @@ class ControlArt:
             name: [key_art(name, width, i / KEY_STEPS, font) for i in range(KEY_STEPS + 1)]
             for name, width in widths.items()
         }
-        self.cooldown_keys = [pg.transform.grayscale(frame) for frame in self.keys["Shift"]]
+        self.cooldown_keys = [pg.transform.grayscale(frame).convert_alpha() for frame in self.keys["Shift"]]
         for frame in self.cooldown_keys:
-            frame.set_alpha(161)
+            frame.fill((255, 255, 255, 161), special_flags=pg.BLEND_RGBA_MULT)
         shoe = art.load(SPRINT_ICON)
         if shoe is None:
             shoe = art.placeholder()

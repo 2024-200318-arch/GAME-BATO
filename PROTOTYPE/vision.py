@@ -74,7 +74,7 @@ def visibility_polygon(origin, angle, blockers):
 
 
 def scale_art(source, fallback, radius):
-    """Resample the source in polar coordinates to preserve a circular arc."""
+    """Resample the source in polar coordinates with a smooth radial alpha fade."""
     surface = pg.Surface((2 * radius + 1,) * 2, pg.SRCALPHA)
     for x in range(radius + 1):
         for y in range(-radius, radius + 1):
@@ -89,7 +89,14 @@ def scale_art(source, fallback, radius):
                 sx = round(SOURCE_PIVOT[0] + original_distance * math.cos(original_angle))
                 sy = round(SOURCE_PIVOT[1] + original_distance * math.sin(original_angle))
                 color = source.get_at((sx, sy))
-            surface.set_at((radius + x, radius + y), color)
+            radial_t = distance / VISION_DISTANCE
+            radial_fade = (1.0 - radial_t) ** 1.45
+            edge_t = abs(angle) / HALF_ANGLE
+            edge_fade = 1.0 if edge_t < 0.88 else max(0.0, (1.0 - edge_t) / 0.12)
+            base_alpha = color[3] if len(color) > 3 else 78
+            peak_alpha = min(210, max(168, round(base_alpha * 2.25)))
+            alpha = max(0, min(255, round(peak_alpha * radial_fade * edge_fade)))
+            surface.set_at((radius + x, radius + y), (color[0], color[1], color[2], alpha))
     return surface
 
 
