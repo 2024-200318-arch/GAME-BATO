@@ -67,7 +67,7 @@ def write_progress(path, progress):
         "senate_hall_best_score": progress.best_score,
         "senate_hall_best_completion_time": progress.best_completion_time,
         "senate_hall_highest_document_count": progress.highest_document_count,
-        "parking_lot": "coming_soon" if progress.completed else "locked",
+        "parking_lot": "unlocked" if progress.completed else "locked",
     }
     temporary = None
     try:

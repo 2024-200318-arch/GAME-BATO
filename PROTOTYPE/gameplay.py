@@ -1,9 +1,12 @@
-"""World simulation and the Senate Hall gameplay scene."""
+"""World simulation and playable level scenes."""
+from collections import deque
+from functools import lru_cache
+import heapq
 import math
 
 import pygame as pg
 
-from assets import DOOR, MAP, PAGE, fitted
+from assets import DOOR, PAGE, fitted, opaque_surface
 from hud import GameplayHUD
 import level_data as data
 from level_result import LevelResult
@@ -64,23 +67,185 @@ class Actor:
             self.direction = facing(direction)
 
 
+def cardinal_facing(vector):
+    if abs(vector.x) >= abs(vector.y):
+        return "right" if vector.x > 0 else "left"
+    return "down" if vector.y > 0 else "up"
+
+
+def heading_to_direction(angle):
+    normalized = angle % 360
+    if 45 <= normalized <= 135:
+        return "down"
+    if 135 < normalized < 225:
+        return "left"
+    if 225 <= normalized <= 315:
+        return "up"
+    return "right"
+
+
+class NavGrid:
+    """Lightweight 16 px grid A* pathfinder for obstacle-aware dog pursuit and return."""
+    NEIGHBORS = (
+        (1, 0, 1.0), (-1, 0, 1.0), (0, 1, 1.0), (0, -1, 1.0),
+        (1, 1, 1.4142), (1, -1, 1.4142), (-1, 1, 1.4142), (-1, -1, 1.4142),
+    )
+
+    def __init__(self, size, solids, cell_size=16):
+        self.cell = cell_size
+        self.cols = max(1, size[0] // cell_size)
+        self.rows = max(1, size[1] // cell_size)
+        half = cell_size // 2
+        self.walkable = tuple(
+            tuple(body((gx * cell_size + half, gy * cell_size + half)).collidelist(solids) < 0
+                  for gx in range(self.cols))
+            for gy in range(self.rows)
+        )
+
+    def cell_center(self, cell):
+        half = self.cell // 2
+        return (cell[0] * self.cell + half, cell[1] * self.cell + half)
+
+    def to_cell(self, point):
+        gx = max(0, min(self.cols - 1, int(point[0]) // self.cell))
+        gy = max(0, min(self.rows - 1, int(point[1]) // self.cell))
+        if self.walkable[gy][gx]:
+            return (gx, gy)
+        for radius in range(1, 5):
+            best = None
+            best_dist = float("inf")
+            for dy in range(-radius, radius + 1):
+                for dx in range(-radius, radius + 1):
+                    if max(abs(dx), abs(dy)) != radius:
+                        continue
+                    nx, ny = gx + dx, gy + dy
+                    if 0 <= nx < self.cols and 0 <= ny < self.rows and self.walkable[ny][nx]:
+                        cx, cy = self.cell_center((nx, ny))
+                        dist = (cx - point[0]) ** 2 + (cy - point[1]) ** 2
+                        if dist < best_dist:
+                            best_dist = dist
+                            best = (nx, ny)
+            if best is not None:
+                return best
+        return None
+
+    def find_path(self, start, goal):
+        start_cell = self.to_cell(start)
+        goal_cell = self.to_cell(goal)
+        if start_cell is None or goal_cell is None:
+            return [tuple(goal)]
+        if start_cell == goal_cell:
+            return [tuple(goal)]
+
+        gx_goal, gy_goal = goal_cell
+        open_heap = [(0.0, start_cell)]
+        came_from = {}
+        g_score = {start_cell: 0.0}
+        walkable = self.walkable
+        cols, rows = self.cols, self.rows
+
+        while open_heap:
+            _, current = heapq.heappop(open_heap)
+            if current == goal_cell:
+                cells = []
+                while current in came_from:
+                    cells.append(current)
+                    current = came_from[current]
+                cells.reverse()
+                points = [self.cell_center(cell) for cell in cells]
+                if not points or math.hypot(points[-1][0] - goal[0], points[-1][1] - goal[1]) > 4:
+                    points.append(tuple(goal))
+                return points
+            cx, cy = current
+            cur_g = g_score[current]
+            for dx, dy, step_cost in self.NEIGHBORS:
+                nx, ny = cx + dx, cy + dy
+                if not (0 <= nx < cols and 0 <= ny < rows and walkable[ny][nx]):
+                    continue
+                if dx and dy and not (walkable[cy][nx] and walkable[ny][cx]):
+                    continue
+                nxt = (nx, ny)
+                tentative = cur_g + step_cost
+                if tentative < g_score.get(nxt, float("inf")):
+                    came_from[nxt] = current
+                    g_score[nxt] = tentative
+                    adx, ady = abs(gx_goal - nx), abs(gy_goal - ny)
+                    heuristic = max(adx, ady) + 0.4142 * min(adx, ady)
+                    heapq.heappush(open_heap, (tentative + heuristic, nxt))
+        return [tuple(goal)]
+
+
+@lru_cache(maxsize=4)
+def slice_dog_sprites(sheet, target_height):
+    """Slice dog_directions.png horizontally into 4 equal-width frames: 0=down, 1=left, 2=right, 3=up."""
+    if sheet is None:
+        return None
+    sheet_w, sheet_h = sheet.get_size()
+    frame_w = max(1, sheet_w // 4)
+    directions = ("down", "left", "right", "up")
+    sprites = {}
+    for index, name in enumerate(directions):
+        raw = sheet.subsurface((index * frame_w, 0, frame_w, sheet_h))
+        bounds = raw.get_bounding_rect(min_alpha=48)
+        pose = raw.subsurface(bounds).copy() if bounds.width and bounds.height else raw.copy()
+        scaled_w = max(1, round(pose.get_width() * target_height / pose.get_height()))
+        sprites[name] = pg.transform.smoothscale(pose, (scaled_w, target_height)).convert_alpha()
+    return sprites
+
+
+@lru_cache(maxsize=2)
+def red_indicator_dot():
+    """Pre-rendered glowing red lane indicator dot with soft red halo."""
+    surface = pg.Surface((28, 28), pg.SRCALPHA)
+    center = (14, 14)
+    for radius, alpha in ((13, 36), (10, 72), (8, 128)):
+        pg.draw.circle(surface, (255, 36, 28, alpha), center, radius)
+    pg.draw.circle(surface, (255, 42, 34, 245), center, 5)
+    pg.draw.circle(surface, (255, 206, 172, 235), (13, 13), 2)
+    return surface
+
+
 class Guard(Actor):
-    def __init__(self):
-        super().__init__(data.GUARD_SPAWN)
+    is_dog = False
+
+    def __init__(self, spawn=None, patrol=None, initial_heading=90, threshold=None,
+                 return_hubs=(), lane_x=None, lane_dot_ys=()):
+        super().__init__(data.GUARD_SPAWN if spawn is None else spawn)
+        self.patrol = data.PATROL if patrol is None else tuple(patrol)
+        self.threshold = data.STORAGE_THRESHOLD if (spawn is None and patrol is None and threshold is None) else threshold
+        self.return_hubs = tuple(return_hubs)
+        self.lane_x = lane_x
+        self.lane_dot_ys = tuple(lane_dot_ys)
         self.clip = "guard_idle"
         self.state = "idle"
-        self.vision_heading = 90
+        self.vision_heading = initial_heading
+        self.direction = heading_to_direction(initial_heading)
         self.timer = .8
         self.suspicion = 0
         self.previous_state = "idle"
         self.lost = 0
-        self.index = 1
+        self.index = (1 % len(self.patrol)) if self.position.distance_to(self.patrol[0]) < 4 else 0
         self.last_seen = self.position.copy()
         self.return_path = []
 
     @property
     def vision_state(self):
         return self.state if self.state in ("suspicious", "chase") else "patrol"
+
+    def forward_lane_dots(self):
+        if self.lane_x is None or not self.lane_dot_ys:
+            return ()
+        if self.state not in ("patrol", "idle", "suspicious") or abs(self.position.x - self.lane_x) > 24:
+            return ()
+        heading_deg = self.vision_heading % 360
+        if heading_deg in (225, 270, 315):
+            clearance = 52 if self.is_dog else 60
+            ahead = [y for y in reversed(self.lane_dot_ys) if y < self.position.y - clearance]
+            return tuple((self.lane_x, y) for y in ahead[:4])
+        if heading_deg in (45, 90, 135):
+            ahead = [y for y in self.lane_dot_ys if y > self.position.y + 10]
+            return tuple((self.lane_x, y) for y in ahead[:4])
+        return ()
 
     def steer(self, point, speed, dt, solids, clip):
         delta = pg.Vector2(point) - self.position
@@ -95,25 +260,49 @@ class Guard(Actor):
         else:
             self.animate(clip, dt)
 
+    @staticmethod
+    def segment_clear(start, end, solids):
+        return not any(wall.inflate(20, 22).clipline(start, end) for wall in solids)
+
     def route_to_patrol(self, solids):
         start = self.position
         path = []
-        inner, outer = data.STORAGE_THRESHOLD
-        if start.x < outer[0] - 28 and start.y < 198:
-            if start.x < inner[0]:
-                path.append(inner)
-            path.append(outer)
-            start = pg.Vector2(outer)
-        candidates = [i for i, point in enumerate(data.PATROL)
-                      if not any(wall.inflate(20, 22).clipline(start, point)
-                                 for wall in solids)]
-        if not candidates:
+        if self.threshold is not None:
+            inner, outer = self.threshold
+            if start.x < outer[0] - 28 and start.y < 198:
+                if start.x < inner[0]:
+                    path.append(inner)
+                path.append(outer)
+                start = pg.Vector2(outer)
+        candidates = [i for i, point in enumerate(self.patrol)
+                      if self.segment_clear(start, point, solids)]
+        if candidates:
+            self.index = min(candidates, key=lambda i: start.distance_to(self.patrol[i]))
+            return path + [self.patrol[self.index]]
+        if self.return_hubs:
+            nodes = list(dict.fromkeys((*self.return_hubs, *self.patrol)))
+            patrol_set = {point: idx for idx, point in enumerate(self.patrol)}
+            queue = deque()
+            visited = set()
+            for node in sorted(nodes, key=lambda p: start.distance_to(p)):
+                if self.segment_clear(start, node, solids):
+                    queue.append((node, [node]))
+                    visited.add(node)
+            while queue:
+                current, route = queue.popleft()
+                if current in patrol_set:
+                    self.index = patrol_set[current]
+                    return path + route
+                for nxt in nodes:
+                    if nxt not in visited and self.segment_clear(current, nxt, solids):
+                        visited.add(nxt)
+                        queue.append((nxt, route + [nxt]))
+        if self.threshold is not None:
             path.append((565, start.y))
-            candidates = range(len(data.PATROL))
-        self.index = min(candidates, key=lambda i: start.distance_to(data.PATROL[i]))
-        return path + [data.PATROL[self.index]]
+        self.index = min(range(len(self.patrol)), key=lambda i: start.distance_to(self.patrol[i]))
+        return path + [self.patrol[self.index]]
 
-    def update(self, dt, player, solids):
+    def update(self, dt, player, solids, nav_grid=None):
         visible = can_see(self.position, self.vision_heading, player, solids)
         if visible and self.state in ("idle", "patrol", "return"):
             self.previous_state = self.state
@@ -157,21 +346,229 @@ class Guard(Actor):
             if self.timer <= 0:
                 self.state = "patrol"
             return
-        point = data.PATROL[self.index]
+        point = self.patrol[self.index]
         self.steer(point, data.PATROL_SPEED, dt, solids, "guard_walk")
         if self.position.distance_to(point) < 3:
-            self.index = (self.index + 1) % len(data.PATROL)
+            self.index = (self.index + 1) % len(self.patrol)
             self.state, self.timer = "idle", .42
 
 
+class GuardDog(Guard):
+    """Parking Lot guard dog with fast alert, A* car/pillar pursuit, search/sniff, and linear lane patrol."""
+    is_dog = True
+
+    def __init__(self, spawn, patrol, initial_heading=270, return_hubs=(), lane_x=None, lane_dot_ys=()):
+        super().__init__(spawn, patrol, initial_heading, None, return_hubs, lane_x, lane_dot_ys)
+        self.timer = .45
+        self.move_age = 0.0
+        self.is_moving = False
+        self.repath_timer = 0.0
+        self.search_timer = 0.0
+        self.search_phase = 0.0
+        self.base_search_heading = initial_heading
+        self.chase_path = []
+        self.stuck_timer = 0.0
+
+    @property
+    def vision_state(self):
+        if self.state == "chase":
+            return "chase"
+        if self.state in ("suspicious", "search"):
+            return "suspicious"
+        return "patrol"
+
+    @property
+    def bob_offset(self):
+        if not self.is_moving:
+            return 0
+        rate = 18.0 if self.state == "chase" else 12.0
+        return round(abs(math.sin(self.move_age * rate)) * 3.0)
+
+    def steer_dog(self, point, speed, dt, solids):
+        delta = pg.Vector2(point) - self.position
+        if delta.length_squared() <= 1e-6:
+            self.is_moving = False
+            return 0.0
+        travel = delta.clamp_magnitude(speed * dt)
+        start = self.position.copy()
+        advance(self.position, travel, solids)
+        movement = self.position - start
+        moved = movement.length()
+        if moved > 1e-4:
+            self.vision_heading = heading(movement)
+            self.direction = cardinal_facing(movement)
+            self.move_age += dt
+            self.is_moving = True
+        else:
+            self.is_moving = False
+        return moved
+
+    def plan_path(self, target, solids, nav_grid):
+        if self.segment_clear(self.position, target, solids):
+            return [tuple(target)]
+        if nav_grid is not None:
+            return nav_grid.find_path(self.position, target)
+        return [tuple(target)]
+
+    def update(self, dt, player, solids, nav_grid=None):
+        visible = can_see(self.position, self.vision_heading, player, solids)
+        if visible and self.state in ("idle", "patrol", "return"):
+            self.previous_state = self.state
+            self.state = "suspicious"
+            self.suspicion = data.DOG_ALERT_SECONDS
+            self.is_moving = False
+            to_player = player - self.position
+            if to_player.length_squared() > 1e-6:
+                self.vision_heading = heading(to_player)
+                self.direction = cardinal_facing(to_player)
+            return
+        if self.state == "suspicious":
+            self.is_moving = False
+            if visible:
+                self.suspicion = max(0.0, self.suspicion - dt)
+                if self.suspicion == 0.0:
+                    self.state = "chase"
+                    self.last_seen = player.copy()
+                    self.repath_timer = 0.0
+                    self.stuck_timer = 0.0
+                    self.chase_path = self.plan_path(self.last_seen, solids, nav_grid)
+                return
+            self.state = self.previous_state
+            self.suspicion = 0.0
+            return
+        if self.state == "chase":
+            if visible:
+                self.last_seen = player.copy()
+                self.stuck_timer = 0.0
+            self.repath_timer -= dt
+            if self.repath_timer <= 0.0 or not self.chase_path:
+                self.repath_timer = data.DOG_REPATH_SECONDS
+                self.chase_path = self.plan_path(self.last_seen, solids, nav_grid)
+            moved = 0.0
+            if self.chase_path:
+                waypoint = self.chase_path[0]
+                moved = self.steer_dog(waypoint, data.DOG_CHASE_SPEED, dt, solids)
+                if self.position.distance_to(waypoint) < 10:
+                    self.chase_path.pop(0)
+            if not visible:
+                if moved < 0.25 and dt > 0:
+                    self.stuck_timer += dt
+                else:
+                    self.stuck_timer = 0.0
+                if self.position.distance_to(self.last_seen) < 14 or not self.chase_path or self.stuck_timer > 0.6:
+                    self.state = "search"
+                    self.search_timer = data.DOG_SEARCH_SECONDS
+                    self.search_phase = 0.0
+                    self.base_search_heading = self.vision_heading
+                    self.is_moving = False
+            return
+        if self.state == "search":
+            self.is_moving = False
+            if visible:
+                self.state = "chase"
+                self.last_seen = player.copy()
+                self.repath_timer = 0.0
+                self.stuck_timer = 0.0
+                self.chase_path = self.plan_path(self.last_seen, solids, nav_grid)
+                return
+            self.search_timer -= dt
+            self.search_phase += dt
+            sweep = (-45, 45, 0)[int(self.search_phase / 0.55) % 3]
+            self.vision_heading = (self.base_search_heading + sweep) % 360
+            self.direction = heading_to_direction(self.vision_heading)
+            if self.search_timer <= 0.0:
+                self.state = "return"
+                self.index = min(range(len(self.patrol)), key=lambda i: self.position.distance_to(self.patrol[i]))
+                self.return_path = self.plan_path(self.patrol[self.index], solids, nav_grid)
+            return
+        if self.state == "return":
+            if self.return_path:
+                waypoint = self.return_path[0]
+                self.steer_dog(waypoint, data.DOG_PATROL_SPEED, dt, solids)
+                if self.position.distance_to(waypoint) < 10:
+                    self.return_path.pop(0)
+            if not self.return_path:
+                self.position.update(self.patrol[self.index])
+                self.index = (self.index + 1) % len(self.patrol)
+                self.state = "idle"
+                self.timer = data.DOG_TURN_PAUSE
+                self.is_moving = False
+                next_vec = pg.Vector2(self.patrol[self.index]) - self.position
+                if next_vec.length_squared() > 1e-6:
+                    self.vision_heading = heading(next_vec)
+                    self.direction = cardinal_facing(next_vec)
+            return
+        if self.state == "idle":
+            self.is_moving = False
+            self.timer -= dt
+            if self.timer <= 0.0:
+                self.state = "patrol"
+            return
+        point = self.patrol[self.index]
+        self.steer_dog(point, data.DOG_PATROL_SPEED, dt, solids)
+        if self.position.distance_to(point) < 3:
+            self.position.update(point)
+            self.index = (self.index + 1) % len(self.patrol)
+            self.state = "idle"
+            self.timer = data.DOG_TURN_PAUSE
+            self.is_moving = False
+            next_vec = pg.Vector2(self.patrol[self.index]) - self.position
+            if next_vec.length_squared() > 1e-6:
+                self.vision_heading = heading(next_vec)
+                self.direction = cardinal_facing(next_vec)
+
+
+def alpha_scaled(image, alpha):
+    """Return a copy of a per-pixel-alpha image with its alpha multiplied (no set_alpha)."""
+    alpha = max(0, min(255, round(alpha)))
+    if alpha >= 255:
+        return image
+    copy = image.copy()
+    copy.fill((255, 255, 255, alpha), special_flags=pg.BLEND_RGBA_MULT)
+    return copy
+
+
+def room_fog_surface(size):
+    """Dark opaque roof overlay rendered over unentered side rooms."""
+    # Plain opaque surface (no per-pixel alpha), so surface-level set_alpha fades it safely.
+    surface = opaque_surface(size)
+    surface.fill((12, 16, 20))
+    pg.draw.rect(surface, (28, 34, 42), surface.get_rect(), 2)
+    return surface
+
+
 class Hall:
-    def __init__(self, app, collected_ids=()):
+    def __init__(self, app, collected_ids=(), level_id="senate_hall"):
         self.app = app
-        self.player = Actor(data.SPAWN)
-        self.guard = Guard()
-        self.solids = tuple(map(pg.Rect, data.WALLS + data.FURNITURE))
-        self.pages = set(data.PAGES).intersection(collected_ids)
-        self.hud = GameplayHUD(app.hud_art, WIDTH, HEIGHT, data.PAGES, self.pages)
+        self.config = data.get_level(level_id)
+        self.level_id = self.config.level_id
+        self.player = Actor(self.config.spawn)
+        self.guards = []
+        self.dog = None
+        for plan in self.config.guards:
+            if plan.kind == "dog":
+                guard = GuardDog(plan.spawn, plan.patrol, plan.initial_heading,
+                                 self.config.return_hubs, plan.lane_x, plan.lane_dot_ys)
+                self.dog = guard
+            else:
+                guard = Guard(plan.spawn, plan.patrol, plan.initial_heading, plan.threshold,
+                              self.config.return_hubs, plan.lane_x, plan.lane_dot_ys)
+            self.guards.append(guard)
+        self.guard = self.guards[0]
+        self.captor = None
+        self.solids = tuple(map(pg.Rect, self.config.walls + self.config.furniture))
+        self.nav_grid = NavGrid(self.config.size, self.solids) if self.dog is not None else None
+        self.dog_sprites = slice_dog_sprites(app.art.load(data.DOG_SHEET), 56) if self.dog is not None else None
+        self.red_dot = red_indicator_dot() if any(g.lane_dot_ys for g in self.guards) else None
+        self.rooms = self.config.rooms
+        spawn_rect = body(self.player.position)
+        self.room_alphas = [
+            0.0 if room.trigger_rect.colliderect(spawn_rect) else 255.0
+            for room in self.rooms
+        ]
+        self.room_surfaces = tuple(room_fog_surface(room.fog_rect.size) for room in self.rooms)
+        self.pages = set(self.config.pages).intersection(collected_ids)
+        self.hud = GameplayHUD(app.hud_art, WIDTH, HEIGHT, self.config.pages, self.pages)
         self.sprint = SprintController()
         self.active_milliseconds = 0
         self.result = None
@@ -182,8 +579,12 @@ class Hall:
         self.paused = False
         self.camera = self.camera_target()
         art = app.art
-        source = art.load(MAP)
-        self.map = pg.transform.smoothscale(source, data.SIZE) if source else None
+        source = art.load(self.config.map_path)
+        if source:
+            self.map = opaque_surface(self.config.size)
+            self.map.blit(pg.transform.smoothscale(source, self.config.size), (0, 0))
+        else:
+            self.map = None
         source = art.load(PAGE)
         bounds = source.get_bounding_rect(16) if source else None
         self.page = None
@@ -195,17 +596,18 @@ class Hall:
             alpha = round(112 * (inset / 16) ** 2)
             halo = self.page_glow.get_rect().inflate(-2 * inset, -2 * inset)
             pg.draw.ellipse(self.page_glow, (255, 191, 58, alpha), halo)
-        source = art.load(DOOR)
+        source = art.load(DOOR) if self.config.show_door_art else None
         self.door = pg.transform.smoothscale(source, fitted(source, (0, 0, 46, 65)).size) if source else None
 
     def camera_target(self):
         x, y = self.player.position
-        return pg.Vector2(max(0, min(data.SIZE[0] - VIEW.width, x - VIEW.width / 2)),
-                          max(0, min(data.SIZE[1] - VIEW.height, y - CAMERA_FOCUS_Y)))
+        width, height = self.config.size
+        return pg.Vector2(max(0, min(width - VIEW.width, x - VIEW.width / 2)),
+                          max(0, min(height - VIEW.height, y - CAMERA_FOCUS_Y)))
 
     @property
     def near_exit(self):
-        return self.player.position.distance_to(data.EXIT) <= 53
+        return self.player.position.distance_to(self.config.exit) <= self.config.exit_radius
 
     @property
     def elapsed(self):
@@ -220,16 +622,17 @@ class Hall:
             return
         self.finish_attempt(was_caught=False)
 
-    def finish_attempt(self, was_caught):
+    def finish_attempt(self, was_caught, captor=None):
         if self.result is not None:
             return
-        self.result = LevelResult("senate_hall", self.elapsed, frozenset(self.pages),
-                                  frozenset(data.PAGES), was_caught)
+        self.result = LevelResult(self.level_id, self.elapsed, frozenset(self.pages),
+                                  frozenset(self.config.pages), was_caught)
         if was_caught:
             self.outcome = "caught"
-            self.guard.state = "caught"
+            self.captor = captor or self.guard
+            self.captor.state = "caught"
             self.player.animate("caught", 0)
-            self.guard.animate("guard_caught", 0)
+            self.captor.animate("guard_caught", 0)
         else:
             self.outcome = "victory"
             self.player.animate("victory", 0)
@@ -252,8 +655,8 @@ class Hall:
         self.hud.folder.update(dt)
         if self.outcome:
             self.player.animate(self.outcome, dt)
-            if self.outcome == "caught":
-                self.guard.animate("guard_caught", dt)
+            if self.outcome == "caught" and self.captor is not None:
+                self.captor.animate("guard_caught", dt)
             if self.player.age >= self.app.art.duration(self.outcome):
                 self.app.show_result(self.result)
             return
@@ -287,12 +690,20 @@ class Hall:
         else:
             self.player.animate("idle", dt)
         self.camera = self.camera.lerp(self.camera_target(), 1 - math.exp(-8 * dt))
-        self.guard.update(dt, self.player.position, self.solids)
         player_rect = body(self.player.position)
-        if player_rect.colliderect(body(self.guard.position)):
-            self.finish_attempt(was_caught=True)
-            return
-        for name, point in data.PAGES.items():
+        if self.rooms and dt > 0:
+            fade_step = (255.0 / data.ROOM_FADE_SECONDS) * dt
+            for idx, room in enumerate(self.rooms):
+                if room.trigger_rect.colliderect(player_rect):
+                    self.room_alphas[idx] = max(0.0, self.room_alphas[idx] - fade_step)
+                else:
+                    self.room_alphas[idx] = min(255.0, self.room_alphas[idx] + fade_step)
+        for guard in self.guards:
+            guard.update(dt, self.player.position, self.solids, self.nav_grid)
+            if player_rect.colliderect(body(guard.position)):
+                self.finish_attempt(was_caught=True, captor=guard)
+                return
+        for name, point in self.config.pages.items():
             if name not in self.pages and player_rect.colliderect(pg.Rect(point[0]-13, point[1]-13, 26, 26)):
                 self.pages.add(name)
                 self.effect = point, self.elapsed
@@ -305,7 +716,7 @@ class Hall:
 
     def draw(self, screen):
         screen.set_clip(VIEW)
-        screen.fill("#533629", VIEW)
+        screen.fill(self.config.background_color, VIEW)
         if self.map:
             screen.blit(self.map, self.project((0, 0)))
         else:
@@ -313,10 +724,16 @@ class Hall:
                 pg.draw.rect(screen, "#a3784f", pg.Rect(self.project(wall.topleft), wall.size))
             label(screen, "TEMPORARY MAP", (20, 103))
         if not self.outcome:
-            guard = self.guard
-            self.app.vision.draw(screen, self.project(guard.position), guard.position,
-                                 guard.vision_heading, guard.vision_state, self.solids)
-        exit_point = self.project(data.EXIT)
+            for guard in self.guards:
+                self.app.vision.draw(screen, self.project(guard.position), guard.position,
+                                     guard.vision_heading, guard.vision_state, self.solids)
+            if self.red_dot is not None:
+                pulse = round(215 + 40 * (0.5 + 0.5 * math.sin(self.elapsed * 7.5)))
+                dot_image = alpha_scaled(self.red_dot, pulse)
+                for guard in self.guards:
+                    for dot in guard.forward_lane_dots():
+                        screen.blit(dot_image, dot_image.get_rect(center=self.project(dot)))
+        exit_point = self.project(self.config.exit)
         if self.door:
             screen.blit(self.door, self.door.get_rect(midbottom=exit_point))
         color = "#9ce4ad"
@@ -325,7 +742,7 @@ class Hall:
         pg.draw.rect(screen, INK, sign, border_radius=6)
         pg.draw.rect(screen, color, sign, width=2, border_radius=6)
         label(screen, "EXIT", sign.center, 19, color, True)
-        for name, point in data.PAGES.items():
+        for name, point in self.config.pages.items():
             if name not in self.pages:
                 bob = math.sin(self.elapsed * 3 + point[0] * .03) * 4
                 x, y = self.project((point[0], point[1] + bob))
@@ -340,16 +757,28 @@ class Hall:
             point, start = self.effect
             age = self.elapsed - start
             if age < .45:
-                self.page_glow.set_alpha(round(255 * (1 - age / .45)))
-                screen.blit(self.page_glow, self.page_glow.get_rect(center=self.project(point)))
-                self.page_glow.set_alpha(255)
-        actors = [(self.guard, 65), (self.player, 59)]
+                fading = alpha_scaled(self.page_glow, round(255 * (1 - age / .45)))
+                screen.blit(fading, fading.get_rect(center=self.project(point)))
+        actors = [(guard, 56 if guard.is_dog else 65) for guard in self.guards] + [(self.player, 59)]
         for actor, height in sorted(actors, key=lambda item: item[0].position.y):
             foot = self.project(actor.position)
-            frame = self.app.art.actor(actor.clip, actor.direction, actor.age, height, bool(self.outcome))
-            screen.blit(frame, frame.get_rect(midbottom=foot))
-            if actor is self.guard and not self.outcome and actor.state in ("suspicious", "chase"):
-                label(screen, "?" if actor.state == "suspicious" else "!", (foot[0], foot[1]-77), 28, AMBER, True)
+            if getattr(actor, "is_dog", False):
+                bob = 0 if self.outcome else actor.bob_offset
+                sprite = self.dog_sprites[actor.direction] if self.dog_sprites else self.app.art.placeholder()
+                screen.blit(sprite, sprite.get_rect(midbottom=(foot[0], foot[1] - bob)))
+                if not self.outcome and actor.state in ("suspicious", "search", "chase"):
+                    cue = "!" if actor.state == "chase" else "?"
+                    label(screen, cue, (foot[0], foot[1] - 66 - bob), 28, AMBER, True)
+            else:
+                frame = self.app.art.actor(actor.clip, actor.direction, actor.age, height, bool(self.outcome))
+                screen.blit(frame, frame.get_rect(midbottom=foot))
+                if actor is not self.player and not self.outcome and actor.state in ("suspicious", "chase"):
+                    label(screen, "?" if actor.state == "suspicious" else "!", (foot[0], foot[1]-77), 28, AMBER, True)
+        for room, alpha, surface in zip(self.rooms, self.room_alphas, self.room_surfaces):
+            rounded = round(alpha)
+            if rounded > 0:
+                surface.set_alpha(rounded)
+                screen.blit(surface, self.project(room.fog_rect.topleft))
         screen.set_clip(None)
 
         message = self.message if self.message_time > 0 else ""

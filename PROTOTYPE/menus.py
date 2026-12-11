@@ -5,8 +5,9 @@ import math
 
 import pygame as pg
 
-from assets import fitted
+from assets import fitted, opaque_surface
 from gameplay import AMBER, CREAM, HEIGHT, INK, TEAL, WIDTH, label
+from results_art import blit_alpha
 
 CANVAS = pg.Rect(0, 0, WIDTH, HEIGHT)
 CONFIRM = (pg.K_RETURN, pg.K_SPACE, pg.K_KP_ENTER)
@@ -113,12 +114,18 @@ def slice_scared_frames(sheet, target_size):
     return tuple(frames)
 
 
+def opaque_scaled(image, size):
+    surface = opaque_surface(size)
+    surface.blit(pg.transform.smoothscale(image, size), (0, 0))
+    return surface
+
+
 @lru_cache(maxsize=4)
 def build_landing_art(bg_image, button_image, scared_sheet, canvas_size):
     canvas_rect = pg.Rect((0, 0), canvas_size)
     picture = fitted(bg_image, canvas_rect) if bg_image is not None else canvas_rect.copy()
     picture.center = canvas_rect.center
-    background = pg.transform.smoothscale(bg_image, picture.size).convert() if bg_image is not None else None
+    background = opaque_scaled(bg_image, picture.size) if bg_image is not None else None
 
     play_box = proportional_rect(picture, PLAY_ART_BOX)
     if button_image is not None:
@@ -298,7 +305,7 @@ def build_select_art(map_image, back_image, node_icons, star_fallback, lock_fall
     canvas_rect = pg.Rect((0, 0), canvas_size)
     picture = fitted(map_image, canvas_rect) if map_image is not None else canvas_rect.copy()
     picture.center = canvas_rect.center
-    background = pg.transform.smoothscale(map_image, picture.size).convert() if map_image is not None else None
+    background = opaque_scaled(map_image, picture.size) if map_image is not None else None
 
     back_rect = proportional_rect(picture, SELECT_BACK_BOX)
     back_trimmed = trim_icon(back_image)
@@ -397,7 +404,7 @@ def make_polka_backdrop(size):
     """Procedurally render the vibrant lime-green comic polka-dot background."""
     width, height = size
     hi_w, hi_h = width * 2, height * 2
-    hi = pg.Surface((hi_w, hi_h)).convert()
+    hi = opaque_surface((hi_w, hi_h))
     hi.fill((120, 170, 2))
     cx, cy = hi_w // 2, hi_h // 2
     max_radius = max(1, int(math.hypot(cx, cy)))
@@ -419,7 +426,7 @@ def make_polka_backdrop(size):
             pg.draw.circle(dots, (154, 208, 12, 152), (x, y), dot_radius)
         row += 1
     hi.blit(dots, (0, 0))
-    return pg.transform.smoothscale(hi, size).convert()
+    return opaque_scaled(hi, size)
 
 
 def make_polaroid_card(panel_image, inner_size):
@@ -642,23 +649,16 @@ class Menu:
 
     def open_unlocked_level(self, level_index):
         if level_index == 0:
+            self.app.current_level = "senate_hall"
             self.app.show("story")
         elif level_index == 1 and self.app.completed:
-            self.feedback = "Coming Soon."
-            self.feedback_time = 2.8
+            self.app.show("gameplay", "parking_lot")
 
     def activate_select_node(self, level_index):
         if not self.is_level_unlocked(level_index):
             self.trigger_locked_feedback(level_index)
             return
         self.index = level_index
-        if level_index == 1:
-            self.feedback = "Coming Soon."
-            self.feedback_time = 2.8
-            if self.current_node != 1 or self.crawling_to is not None:
-                self.start_crawl(1, open_on_arrival=False)
-            return
-        # Playable unlocked node (Node 0: Senate Hall).
         perch_s = self.select_art["spline"][2][level_index]
         if abs(self.char_s - perch_s) < 1.5 and not self.traversing:
             self.crawling_to = None
@@ -677,12 +677,17 @@ class Menu:
             self.app.scene = self.hall
         elif self.name == "select" and isinstance(action, int):
             self.activate_select_node(action)
+        elif self.name == "story" and action == "gameplay":
+            self.app.show("gameplay", "senate_hall")
         elif action == 0:
+            self.app.current_level = "senate_hall"
             self.app.show("story")
         elif isinstance(action, int):
-            self.feedback = ("Coming Soon." if action == 1 and self.app.completed
-                             else "Complete the previous level first.")
-            self.feedback_time = 2.8
+            if action == 1 and self.app.completed:
+                self.app.show("gameplay", "parking_lot")
+            else:
+                self.feedback = "Complete the previous level first."
+                self.feedback_time = 2.8
         else:
             self.app.show(action)
 
@@ -732,14 +737,14 @@ class Menu:
             self.story_step += 1
             self.story_slide = 0.0
         else:
-            self.app.show("gameplay")
+            self.app.show("gameplay", "senate_hall")
 
     def handle_story_key(self, key):
         if key == pg.K_ESCAPE:
             self.app.show("select")
             return
         if key == pg.K_s:
-            self.app.show("gameplay")
+            self.app.show("gameplay", "senate_hall")
             return
         if key == pg.K_RIGHT:
             self.story_focus = None
@@ -972,16 +977,14 @@ class Menu:
             if unlocked:
                 pulse = 0.5 + 0.5 * math.sin(self.elapsed * 3.8 + idx * 1.4)
                 halo = art["hover_glow"] if (hovered or focused) else art["unlocked_glow"]
-                halo.set_alpha(round(185 + 70 * pulse) if (hovered or focused) else round(115 + 75 * pulse))
-                screen.blit(halo, halo.get_rect(center=center))
+                halo_alpha = round(185 + 70 * pulse) if (hovered or focused) else round(115 + 75 * pulse)
+                blit_alpha(screen, halo, halo.get_rect(center=center), halo_alpha)
                 if focused or hovered:
                     ring_radius = rect.width // 2 + 1 + round(pulse * 2)
                     pg.draw.circle(screen, "#ffe494", center, ring_radius, 2)
 
-            if idx == 0:
+            if unlocked:
                 pair = art["star_pair"]
-            elif unlocked:
-                pair = art["unlocked_lock_pair"]
             else:
                 pair = art["lock_pair"]
 

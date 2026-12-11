@@ -35,6 +35,7 @@ dist/
 *.p12
 .aws/
 .codex/
+.context-mode/
 
 # Local game saves and interrupted save writes
 save.json

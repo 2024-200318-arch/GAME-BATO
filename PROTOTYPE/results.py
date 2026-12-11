@@ -3,9 +3,10 @@ import math
 
 import pygame as pg
 
+from assets import opaque_surface
 from gameplay import HEIGHT, WIDTH
 from level_result import ResultType
-from results_art import BUTTON_LABELS, CENTER_X, PANEL, place, text
+from results_art import BUTTON_LABELS, CENTER_X, PANEL, blit_alpha, place, place_alpha, text
 
 ENTRANCE_SECONDS = .30
 STAMP_STARTS = (.45, .85, 1.25)
@@ -38,9 +39,9 @@ class ResultsScene:
         self.skipped_with = None
         self.leaving = False
         self.feedback_until = 0
-        self.feedback = text("COMING SOON  •  PARKING LOT", 24)
+        self.feedback = text("COMING SOON  •  RECORDS ARCHIVE", 24)
         self.unsaved = text("Progress could not be saved.", 23)
-        self.fade = pg.Surface((WIDTH, HEIGHT), pg.SRCALPHA)
+        self.fade = opaque_surface((WIDTH, HEIGHT))
         self.fade.fill("#071f21")
         self.buttons = tuple(
             (label, action, pg.Rect(CENTER_X - 56 + (i - 1) * 157, 501, 112, 108))
@@ -77,7 +78,11 @@ class ResultsScene:
         action = self.buttons[index][1]
         if action == "next":
             if self.next_enabled:
-                self.feedback_until = self.elapsed + 3
+                if self.result.level_id == "senate_hall":
+                    self.leaving = True
+                    self.app.leave_result("gameplay", "parking_lot")
+                else:
+                    self.feedback_until = self.elapsed + 3
             return
         self.leaving = True
         self.app.leave_result(action)
@@ -127,8 +132,8 @@ class ResultsScene:
         celebration_age = max(0.0, self.elapsed - CELEBRATION_START)
         screen.blit(art.background, (0, 0))
         light_age = celebration_age if self.perfect else self.elapsed
-        art.rays.set_alpha(125 + round(130 * min(1.0, light_age / .35)))
-        screen.blit(art.rays, (0, 0))
+        rays_alpha = 125 + round(130 * min(1.0, light_age / .35))
+        blit_alpha(screen, art.rays, (0, 0), rays_alpha)
         screen.blit(art.logo, (23, 22))
         shake = 0
         for i, start in enumerate(self.stamp_starts):
@@ -199,8 +204,8 @@ class ResultsScene:
             age = self.elapsed - start
             completed = self.revealed(i)
             if self.passed[i] and 0 <= age <= self.stamp_duration:
-                self.art.achievement_glow.set_alpha(round(255 * (1 - age / self.stamp_duration)))
-                place(screen, self.art.achievement_glow, (cx, 327))
+                glow_alpha = round(255 * (1 - age / self.stamp_duration))
+                place_alpha(screen, self.art.achievement_glow, (cx, 327), glow_alpha)
             gold = self.passed[i] if self.kind is ResultType.SUCCESS else completed
             place(screen, self.art.icons[i][gold], (cx, 326))
             border, rim, fill = ("#f5cb68", "#7f4a1d", "#ffcc62") if self.passed[i] else (
@@ -242,8 +247,8 @@ class ResultsScene:
                 pulse = (1 + math.sin(self.elapsed * 6)) / 2
                 failure_focus = featured and self.result.captured
                 glow = self.art.retry_glow if failure_focus else self.art.button_glow
-                glow.set_alpha(round(155 + 100 * pulse) if featured else 138)
-                place(screen, glow, (rect.centerx, rect.y + 49))
+                glow_alpha = round(155 + 100 * pulse) if featured else 138
+                place_alpha(screen, glow, (rect.centerx, rect.y + 49), glow_alpha)
                 if failure_focus:
                     pg.draw.circle(screen, "#963745", (rect.centerx, rect.y + 43), 46, 5)
                 if focused:

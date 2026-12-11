@@ -3,7 +3,7 @@ import os
 
 import pygame as pg
 
-from assets import Art, GAME_TITLE, ROOT
+from assets import Art, GAME_TITLE, ROOT, opaque_surface
 from gameplay import Hall, HEIGHT, WIDTH
 from hud import HUDArt
 from menus import Menu
@@ -19,19 +19,22 @@ class App:
         pg.font.init()
         self.window = pg.display.set_mode((WIDTH, HEIGHT), pg.RESIZABLE)
         pg.display.set_caption(GAME_TITLE)
-        self.canvas = pg.Surface((WIDTH, HEIGHT)).convert()
+        self.canvas = opaque_surface((WIDTH, HEIGHT))
         self.art = Art()
         self.hud_art = HUDArt(self.art)
         self.results_art = {}
         self.vision = Vision(self.art)
         self.save_path = save_path if save_path is not None else ROOT / "data" / "progress.json"
         self.progress = self.saved_progress = read_progress(self.save_path)
+        self.current_level = "senate_hall"
         self.running = True
         self.result_input_until = 0
         self.show("landing")
 
-    def show(self, name):
-        self.scene = Hall(self) if name == "gameplay" else Menu(self, name)
+    def show(self, name, level_id=None):
+        if level_id is not None:
+            self.current_level = level_id
+        self.scene = Hall(self, level_id=self.current_level) if name == "gameplay" else Menu(self, name)
 
     def pause(self, hall, name="pause"):
         hall.paused = True
@@ -55,8 +58,8 @@ class App:
             self.results_art[captured] = ResultsArt(self.art, self.canvas.get_size(), captured=captured)
         self.scene = ResultsScene(self, result, self.results_art[captured])
 
-    def leave_result(self, destination):
-        self.show(destination)
+    def leave_result(self, destination, level_id=None):
+        self.show(destination, level_id)
         self.result_input_until = pg.time.get_ticks() + 180
 
     def viewport(self):
