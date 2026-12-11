@@ -692,6 +692,8 @@ class Menu:
             self.app.resume(self.hall)
         elif action == "restart":
             self.app.restart_level()
+        elif action == "quit_to_main_menu":
+            self.app.quit_to_main_menu()
         elif self.name == "select" and isinstance(action, int):
             self.activate_select_node(action)
         elif self.is_story and action == "gameplay":

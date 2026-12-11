@@ -16,7 +16,7 @@ PAUSE_PANEL = "assets/ui/pause_panel_frame.png"
 PAUSE_CHARACTER = "assets/ui/pause_character_peek.png"
 PAUSE_ENTRANCE_SECONDS = .15
 PAUSE_ACTIONS = (("Resume", "resume"), ("Restart Level", "restart"),
-                 ("Level Select", "select"), ("Quit to Landing Page", "landing"))
+                 ("Level Select", "select"), ("Quit to Main Menu", "quit_to_main_menu"))
 
 
 def pause_button(size, title, highlighted):

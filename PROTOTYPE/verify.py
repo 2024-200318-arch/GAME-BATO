@@ -24,7 +24,7 @@ from level_result import LevelResult, ResultType
 import level_data as data
 from main import App
 from navigation import advance, body
-from progress import LevelProgress, read_progress
+from progress import LevelProgress, read_progress, write_progress
 from results import CELEBRATION_START
 from sprint import SprintState
 from vision import DIRECTIONS, can_see
@@ -2134,6 +2134,16 @@ def verify_pause_overlay(app):
     settled, settled_alpha = art.entrance(.15)
     assert start.width < middle.width < settled.width and start_alpha < middle_alpha < settled_alpha == 255
 
+    saved_progress = LevelProgress(completed=True, best_score=2, best_completion_time=19.5,
+                                   highest_document_count=3, parking_completed=True,
+                                   parking_highest_document_count=2, archive_highest_document_count=4)
+    assert write_progress(app.save_path, saved_progress)
+    app.progress = app.saved_progress = saved_progress
+    audio = app.audio
+    audio.set_volumes(master=.8, sfx=.7, music=.2)
+    progress_bytes = app.save_path.read_bytes()
+    settings_bytes = audio.settings_path.read_bytes()
+
     original_size = app.window.get_size()
     try:
         for level, size in zip(("senate_hall", "parking_lot", "records_archive"),
@@ -2164,17 +2174,48 @@ def verify_pause_overlay(app):
             assert app.scene is not hall and app.scene.level_id == level and app.scene.elapsed == 0
             hall = app.scene
 
-            for button_index, destination in ((2, "select"), (3, "landing")):
-                if app.scene is not hall:
-                    app.show("gameplay", level)
-                    hall = app.scene
-                press_key(app, pg.K_ESCAPE)
-                app.scene.update(.15)
-                point = app.scene.buttons[button_index][2].center
-                send_mouse(app, pg.MOUSEMOTION, point)
-                assert app.scene.hovered == button_index and not app.scene.keyboard_focused
-                send_mouse(app, pg.MOUSEBUTTONDOWN, point)
-                assert app.scene.name == destination
+            press_key(app, pg.K_ESCAPE)
+            app.scene.update(.15)
+            point = app.scene.buttons[2][2].center
+            send_mouse(app, pg.MOUSEMOTION, point)
+            assert app.scene.hovered == 2 and not app.scene.keyboard_focused
+            send_mouse(app, pg.MOUSEBUTTONDOWN, point)
+            assert app.scene.name == "select"
+
+            app.show("gameplay", level)
+            hall = app.scene
+            hall.advance_clock(6500)
+            hall.pages.add(next(iter(hall.documents)))
+            audio.update_pursuit(("chase",))
+            for _ in range(2):
+                audio.update(MUSIC_FADE_SECONDS)
+            assert audio.music_track == CHASE_TRACK
+            alert = audio.play(PALDO_RED_ALERT)
+            audio.update_footsteps(.05, 0)
+            assert alert.get_busy() and audio.channels["step"].get_busy()
+            press_key(app, pg.K_ESCAPE)
+            assert alert.get_busy()
+            app.scene.update(.15)
+            title, _, quit_rect = app.scene.buttons[3]
+            assert title == "Quit to Main Menu"
+            send_mouse(app, pg.MOUSEMOTION, quit_rect.center)
+            assert app.scene.hovered == 3 and not app.scene.keyboard_focused
+            with patch.object(app, "record_result", wraps=app.record_result) as record:
+                send_mouse(app, pg.MOUSEBUTTONDOWN, quit_rect.center)
+                record.assert_not_called()
+            assert app.scene.name == "select" and app.scene.hall is None and app.running
+            assert app.active_level is None and app.level_factory is Hall and hall.result is None
+            assert not alert.get_busy() and not audio.channels["step"].get_busy()
+            assert audio.intro is None and not audio.queued and set(audio.playing) <= {"ui_click"}
+            assert app.progress == app.saved_progress == saved_progress
+            assert app.save_path.read_bytes() == progress_bytes and audio.settings_path.read_bytes() == settings_bytes
+            assert audio.music_state is MusicState.MENU and audio.music_track == CHASE_TRACK
+            audio.update(MUSIC_FADE_SECONDS / 2)
+            assert audio.music_track == CHASE_TRACK and 0 < audio.music_fade < 1
+            audio.update(MUSIC_FADE_SECONDS)
+            assert audio.music_track == MENU_TRACK and audio.music_output_gain == 0
+            audio.update(MUSIC_FADE_SECONDS)
+            assert pg.mixer.music.get_busy() and audio.music_output_gain > 0
     finally:
         app.window = pg.display.set_mode(original_size, pg.RESIZABLE)
     print("PASS: Pause artwork, pop-in, frozen gameplay, and all four controls across three levels and window sizes")

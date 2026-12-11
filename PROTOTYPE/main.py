@@ -65,6 +65,10 @@ class App:
     def restart_level(self):
         self.start_level(self.level_factory)
 
+    def quit_to_main_menu(self):
+        self.level_factory = Hall
+        self.show("select", "senate_hall")
+
     def pause(self, hall, name="pause"):
         self.audio.stop(keep_click=True, keep_red_alert=True)
         self.audio.select_music(MusicState.PAUSED)
