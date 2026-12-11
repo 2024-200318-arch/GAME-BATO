@@ -9,7 +9,8 @@ The project owner cleared the 18 previously generated ElevenLabs recordings, the
 | `sprint_exhausted.wav` | Player | ElevenLabs | Sprint stamina reaches zero | 30% |
 | `player_caught.wav` | Player | ElevenLabs | Captor contact ends the attempt | 80% |
 | `captor_suspicious.wav` | Captor | ElevenLabs | Enters suspicion or hearing investigation | 55% |
-| `captor_red_alert.wav` | Captor | Supplied excerpt from `malupiton.mp4` | Enters chase or makes contact before confirmed detection | 100% |
+| `captor_alert.wav` | Captor | ElevenLabs | Non-Archivist captors enter chase | 85% |
+| `captor_red_alert.wav` | Archivist | Supplied excerpt from `malupiton.mp4` | The Records Archive Archivist enters chase or makes contact before confirmed detection | 100% |
 | `captor_lost_player.wav` | Captor | ElevenLabs | Leaves chase after losing the player | 45% |
 | `door_open.wav` | Environment | ElevenLabs | Automatic side door starts opening for either actor | 35% |
 | `door_close.wav` | Environment | ElevenLabs | Automatic side door starts closing | 35% |
@@ -38,7 +39,7 @@ The original footstep WAVs are backed up in `SFX/originals/`. The gameplay copie
 
 `App.start_level()` is the common entry point for new attempts. Call it with the level factory. The mission cue ducks the music during playback, and pause and inventory stop movement effects. A new attempt clears any queued outcome audio. Capture, exit, result, and unlock cues use one sequence channel. Result and unlock audio wait for background music to fade out.
 
-Confirmed detection starts the red alert and chase music transition in the same update. A dedicated alert channel prevents duplicates and lets playback finish through capture. The mixer ducks music while the alert plays and prioritizes footsteps when both cues need headroom. The ElevenLabs `official/captor_alert.wav` remains as a backup and loads if the supplied recording is missing.
+Confirmed detection starts the captor's alert and the chase music transition in the same update. A dedicated channel for the Archivist's alert prevents duplicates and lets playback finish through capture. The mixer ducks music while either alert plays and prioritizes footsteps when both cues need headroom. The ElevenLabs `official/captor_alert.wav` also serves as the Archivist's fallback when the supplied recording is missing.
 
 Register a shared cue in `CUE_VOLUMES`, install its WAV under `SFX/official/`, and invoke the manager when the corresponding event occurs. Future missions can reuse `Hall`'s camera and drawing hooks or publish the same events with their own scene. Pass actual movement time to `update_footsteps`, use `captor_transition` on each guard update, and supply the level's required document mapping. Door movement returns its cue only when the motion changes. Extend the existing progression model when more levels become playable.
 

@@ -13,6 +13,7 @@ from assets import ROOT
 from hearing import FootstepCadence
 
 LEVEL_START = "level_start"
+STANDARD_CAPTOR_ALERT = "captor_alert"
 RED_ALERT = "captor_red_alert"
 ALERT_MUSIC_DUCK = .45
 MUSIC_DUCK = .35
@@ -33,6 +34,7 @@ CUE_VOLUMES = {
     "sprint_exhausted": .30,
     "player_caught": .80,
     "captor_suspicious": .55,
+    STANDARD_CAPTOR_ALERT: .85,
     RED_ALERT: 1.0,
     "captor_lost_player": .45,
     "door_open": .35,
@@ -157,7 +159,7 @@ class AudioManager:
         for cue, gain in CUE_VOLUMES.items():
             source = directory / f"{cue}.wav" if cue == LEVEL_START else directory / "official" / f"{cue}.wav"
             if cue == RED_ALERT and not source.is_file():
-                source = source.with_name("captor_alert.wav")
+                source = source.with_name(f"{STANDARD_CAPTOR_ALERT}.wav")
             try:
                 sound = pg.mixer.Sound(str(source))
                 clips = split_steps(sound, STEP_RANGES[cue], STEP_PEAK_TARGET[cue]) if cue in STEP_RANGES else [sound]
@@ -245,7 +247,7 @@ class AudioManager:
             return current[0]
 
         channel = self.channels.get(group)
-        if group in ("captor", "red_alert") and channel.get_busy():
+        if group in ("captor", "red_alert") and cue != STANDARD_CAPTOR_ALERT and channel.get_busy():
             return None
         index = self.next_variant[cue]
         sound = clips[index]
@@ -320,13 +322,16 @@ class AudioManager:
         self.step_cue = None
         self.step_pending = False
 
-    def captor_transition(self, previous, current):
+    def captor_transition(self, previous, current, *, custom_alert=False):
         if previous == current:
             return
         if current == "suspicious":
             self.play("captor_suspicious")
         elif current == "chase":
             self.update_pursuit(("chase",))
+            if not custom_alert:
+                self.play(STANDARD_CAPTOR_ALERT)
+                return
             # Several captors may confirm detection within the same gameplay update.
             if not self.red_alert_requested:
                 self.red_alert_requested = True
@@ -338,9 +343,9 @@ class AudioManager:
         elif previous == "chase":
             self.play("captor_lost_player")
 
-    def captor_caught(self, *, red_detected):
+    def captor_caught(self, *, custom_alert, red_detected):
         self.stop(keep_red_alert=True)
-        if not red_detected:
+        if custom_alert and not red_detected:
             self.play(RED_ALERT)
         self.play_sequence("player_caught")
 
@@ -446,7 +451,7 @@ class AudioManager:
         gain = MUSIC_DUCK if self.intro is not None else 1.0
         if self.music_state not in (MusicState.GAMEPLAY, MusicState.CHASE):
             return gain
-        if self.playing_clip(self.playing.get(RED_ALERT)):
+        if any(self.playing_clip(self.playing.get(cue)) for cue in (RED_ALERT, STANDARD_CAPTOR_ALERT)):
             gain = min(gain, ALERT_MUSIC_DUCK)
         if self.step_cue in self.clips:
             if self.step_cue == "footstep_sprint":

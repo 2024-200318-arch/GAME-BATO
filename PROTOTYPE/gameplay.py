@@ -1226,9 +1226,11 @@ class Hall:
         self.result = LevelResult(self.level_id, self.elapsed, frozenset(self.pages),
                                   frozenset(self.documents), was_caught)
         if was_caught:
-            self.app.audio.captor_caught(red_detected=any(guard.state == "chase" for guard in self.guards))
-            self.outcome = "caught"
             self.captor = captor or self.guard
+            self.app.audio.captor_caught(
+                custom_alert=self.captor is self.archivist, red_detected=self.captor.state == "chase"
+            )
+            self.outcome = "caught"
             self.captor.state = "caught"
             self.player.animate("caught", 0)
             if isinstance(self.captor, RoutedGuard):
@@ -1358,7 +1360,7 @@ class Hall:
                 guard.update(dt, self.player.position, self.solids, doors, noises=self.noises, walls=self.walls)
             else:
                 guard.update(dt, self.player.position, solids, self.nav_grid)
-            self.app.audio.captor_transition(previous_state, guard.state)
+            self.app.audio.captor_transition(previous_state, guard.state, custom_alert=guard is self.archivist)
             if player_rect.colliderect(self.footprint(guard.position)):
                 self.finish_attempt(was_caught=True, captor=guard)
                 return

@@ -14,7 +14,8 @@ import pygame as pg
 from assets import MAP, PARKING, PLAYABLE_MAP, REVISED_MAP
 from audio import (AudioManager, CHASE_MUSIC_GAIN, CHASE_TRACK, CUE_VOLUMES, GAMEPLAY_MUSIC_GAIN,
                    GAMEPLAY_TRACK, LEVEL_START, MENU_MUSIC_GAIN, MENU_TRACK, MIX_PEAK_CEILING,
-                   MUSIC_DUCK, MUSIC_FADE_SECONDS, MUSIC_RESTORE_SECONDS, MusicState, RED_ALERT)
+                   MUSIC_DUCK, MUSIC_FADE_SECONDS, MUSIC_RESTORE_SECONDS, MusicState, RED_ALERT,
+                   STANDARD_CAPTOR_ALERT)
 from gameplay import (DOG_CLOCKWISE_8, PATROL_RED, PATROL_WHITE, Guard, Hall,
                       heading_to_direction_8, vector_to_direction_8)
 from hearing import transmission
@@ -62,11 +63,10 @@ def verify_audio_events(app):
     assert captor.get_sound() == audio.clips["captor_suspicious"][0]
     audio.captor_transition("suspicious", "chase")
     red_alert = audio.channels["red_alert"]
-    assert red_alert.get_sound() == audio.clips[RED_ALERT][0]
-    red_alert.stop()
-    audio.captor_transition("chase", "chase")
-    assert not red_alert.get_busy()
+    assert captor.get_sound() == audio.clips[STANDARD_CAPTOR_ALERT][0] and not red_alert.get_busy()
     captor.stop()
+    audio.captor_transition("chase", "chase")
+    assert not captor.get_busy() and not red_alert.get_busy()
     audio.captor_transition("chase", "return")
     assert captor.get_sound() == audio.clips["captor_lost_player"][0]
     audio.stop()
@@ -313,56 +313,60 @@ def verify_immediate_red_alert(app):
     if source.is_file():
         assert clip.get_raw() == pg.mixer.Sound(str(source)).get_raw()
 
-    app.show("gameplay")
+    app.show("gameplay", "records_archive")
     with patch.object(audio, "play", wraps=audio.play) as play:
         def requests():
             return sum(call.args == (RED_ALERT,) for call in play.call_args_list)
 
-        audio.captor_transition("idle", "patrol")
+        audio.captor_transition("idle", "patrol", custom_alert=True)
         assert not alert.get_busy()
-        audio.captor_transition("patrol", "chase")
+        audio.captor_transition("patrol", "chase", custom_alert=True)
         assert alert.get_sound() is clip and requests() == 1
         assert audio.music_state is MusicState.CHASE and audio.resume_music_state is MusicState.CHASE
-        audio.captor_transition("suspicious", "chase")  # Another captor in the same update.
+        audio.captor_transition("suspicious", "chase")
+        assert audio.channels["captor"].get_sound() is audio.clips[STANDARD_CAPTOR_ALERT][0]
+        audio.captor_transition("search", "chase", custom_alert=True)
         assert requests() == 1 and not audio.red_alert_pending
         audio.update(0)
-        audio.captor_transition("chase", "chase")
+        audio.captor_transition("chase", "chase", custom_alert=True)
         assert requests() == 1
-        audio.captor_transition("chase", "search")
-        audio.captor_transition("search", "chase")
+        audio.captor_transition("chase", "search", custom_alert=True)
+        audio.captor_transition("search", "chase", custom_alert=True)
         assert requests() == 1 and audio.red_alert_pending
         alert.stop()  # Advance past the first clip without delaying the suite.
         audio.update(0)
         assert requests() == 2 and alert.get_sound() is clip and not audio.red_alert_pending
 
-        app.show("gameplay")
+        app.show("gameplay", "records_archive")
         hall = app.scene
-        hall.guard.position.update(640, 400)
-        hall.guard.vision_heading = 90
-        hall.player.position.update(640, 500)
+        archivist = hall.archivist
+        archivist.position.update(data.archive_point((765, 285)))
+        archivist.vision_heading = 90
+        hall.player.position.update(data.archive_point((765, 357)))
         hall.update(.01, Keys())
-        assert hall.guard.vision_state == "suspicious" and not alert.get_busy()
-        hall.update(data.SUSPICION_SECONDS, Keys())
-        assert hall.guard.vision_state == "chase" and audio.music_state is MusicState.CHASE
+        assert archivist.vision_state == "suspicious" and not alert.get_busy()
+        hall.update(data.SUSPICION_SECONDS + .01, Keys())
+        assert archivist.vision_state == "chase" and audio.music_state is MusicState.CHASE
         assert hall.result is None and alert.get_sound() is clip and requests() == 3
-        hall.player.position.update(hall.guard.position)
+        hall.player.position.update(archivist.position)
         hall.update(0, Keys())
-        assert hall.outcome == "caught" and alert.get_sound() is clip and requests() == 3
-        hall.update(app.art.duration("caught") + .1, Keys())
+        assert hall.captor is archivist and alert.get_sound() is clip and requests() == 3
+        hall.update(data.CAPTURE_EFFECT_SECONDS + .1, Keys())
         assert app.scene.name == "failed" and alert.get_sound() is clip
 
-        app.show("gameplay")
+        app.show("gameplay", "records_archive")
         hall = app.scene
-        hall.player.position.update(hall.guard.position)
+        hall.dog.state = "chase"
+        hall.player.position.update(hall.archivist.position)
         hall.update(0, Keys())
-        assert hall.outcome == "caught" and alert.get_sound() is clip and requests() == 4
-        app.show("gameplay")
+        assert hall.captor is hall.archivist and alert.get_sound() is clip and requests() == 4
+        app.show("gameplay", "records_archive")
         audio.toggle_mute()
-        audio.captor_transition("suspicious", "chase")
+        audio.captor_transition("suspicious", "chase", custom_alert=True)
         assert audio.music_state is MusicState.CHASE and not alert.get_busy()
         audio.toggle_mute()
-    app.show("landing")
-    print("PASS: immediate red alert, per-update coalescing, reacquisition, capture, and mute")
+    app.show("landing", "senate_hall")
+    print("PASS: Archivist-only custom alert, standard guard cue, reacquisition, capture, and mute")
 
 
 def verify_level_start(app):
@@ -1959,6 +1963,7 @@ def verify_shared_capture_effect(app):
 
             assert hall.captor is guard and hall.outcome == "caught"
             assert hall.capture_effect_active and hall.capture_effect_art is not None
+            assert app.audio.channels["red_alert"].get_busy() == (guard is hall.archivist)
             assert hall.capture_smoke_puffs and hall.capture_effect_point == hall.player.position
             hall.update(.25, Keys((pg.K_d,)))
             assert app.scene is hall and hall.capture_effect_age == .25
@@ -2256,7 +2261,7 @@ def verify(save):
     verify_archive(App(archive_save))
     verify_pause_overlay(App(save.with_name("pause.json")))
     verify_shared_capture_effect(App(save.with_name("capture.json")))
-    print("PASS: 19 shared audio cues, mission lifecycle, results, qualifications, best records, HUD, sprint, and vision")
+    print("PASS: shared audio cues, mission lifecycle, results, qualifications, best records, HUD, sprint, and vision")
 
 
 if __name__ == "__main__":
