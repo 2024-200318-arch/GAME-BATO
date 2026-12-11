@@ -70,6 +70,7 @@ class App:
         self.audio.select_music(MusicState.PAUSED)
         hall.paused = True
         hall.hud.pressed = None
+        hall.clear_dog_particles()
         self.scene = Menu(self, name, hall)
 
     def resume(self, hall):

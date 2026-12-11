@@ -273,9 +273,15 @@ DOG_ALERT_SECONDS = .25
 DOG_SEARCH_SECONDS = 1.75
 DOG_REPATH_SECONDS = .22
 DOG_TURN_PAUSE = .75
+DOG_WALK_FRAME_SECONDS = .12
+DOG_RUN_FRAME_SECONDS = .08
+DOG_CAUGHT_SECONDS = 1.05
 ROOM_FADE_SECONDS = .28
 LEVEL_2_MAP = "assets/level_2/parking_lot_map.png"
-DOG_SHEET = "assets/level_2/dog_directions.png"
+DOG_IDLE_SHEET = "assets/level_2/dog/dog_idle_8dir.png"
+DOG_WALK_SHEET = "assets/level_2/dog/dog_walk_8dir.png"
+DOG_RUN_SHEET = "assets/level_2/dog/dog_run_8dir.png"
+DOG_CAUGHT_EFFECT = "assets/level_2/dog/dog_caught_effect.png"
 
 
 @dataclass(frozen=True)
