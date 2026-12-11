@@ -7,6 +7,7 @@ import math
 import pygame as pg
 
 from assets import PAGE, ROOM_DOORS, fitted, opaque_surface
+from audio import DOG_RED_ALERT, PALDO_RED_ALERT, RED_ALERT, STANDARD_CAPTOR_ALERT
 from hall_art import hall_layers
 from hearing import FootstepCadence, transmission
 from hud import GameplayHUD
@@ -42,6 +43,8 @@ def label(target, value, point, size=24, color=CREAM, center=False):
 
 
 class Actor:
+    alert_cue = STANDARD_CAPTOR_ALERT
+
     def __init__(self, point):
         self.position = pg.Vector2(point)
         self.direction = "down"
@@ -57,6 +60,8 @@ class Actor:
 
 
 class Guard(Actor):
+    alert_cue = PALDO_RED_ALERT
+
     def __init__(self, navigation=None):
         super().__init__(data.GUARD_SPAWN)
         self.clip = "guard_idle"
@@ -638,6 +643,7 @@ def directional_animation(idle, walk, run, height, *, rear_walk_idle=False, mirr
 
 
 class ParkingGuard(Actor):
+    alert_cue = PALDO_RED_ALERT
     is_dog = False
 
     def __init__(self, spawn=None, patrol=None, initial_heading=90, threshold=None,
@@ -1007,10 +1013,12 @@ class RoutedGuard(ParkingGuard):
 
 
 class GuardDog(RoutedGuard):
+    alert_cue = DOG_RED_ALERT
     is_dog = True
 
 
 class ArchivistGuard(RoutedGuard):
+    alert_cue = RED_ALERT
     alert_seconds = data.SUSPICION_SECONDS
     chase_speed = data.CHASE_SPEED
     patrol_speed = data.PATROL_SPEED
@@ -1228,7 +1236,7 @@ class Hall:
         if was_caught:
             self.captor = captor or self.guard
             self.app.audio.captor_caught(
-                custom_alert=self.captor is self.archivist, red_detected=self.captor.state == "chase"
+                alert_cue=self.captor.alert_cue, red_detected=self.captor.state == "chase"
             )
             self.outcome = "caught"
             self.captor.state = "caught"
@@ -1360,10 +1368,7 @@ class Hall:
                 guard.update(dt, self.player.position, self.solids, doors, noises=self.noises, walls=self.walls)
             else:
                 guard.update(dt, self.player.position, solids, self.nav_grid)
-            self.app.audio.captor_transition(
-                previous_state, guard.state, custom_alert=guard is self.archivist,
-                is_dog=getattr(guard, "is_dog", False),
-            )
+            self.app.audio.captor_transition(previous_state, guard.state, alert_cue=guard.alert_cue)
             if player_rect.colliderect(self.footprint(guard.position)):
                 self.finish_attempt(was_caught=True, captor=guard)
                 return

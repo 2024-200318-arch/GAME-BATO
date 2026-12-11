@@ -17,7 +17,8 @@ LEVEL_START = "level_start"
 STANDARD_CAPTOR_ALERT = "captor_alert"
 RED_ALERT = "captor_red_alert"
 DOG_RED_ALERT = "dog_red_alert"
-CUSTOM_ALERT_CHANNELS = {RED_ALERT: "red_alert", DOG_RED_ALERT: "dog_alert"}
+PALDO_RED_ALERT = "paldo_red_alert"
+CUSTOM_ALERT_CHANNELS = {RED_ALERT: "red_alert", DOG_RED_ALERT: "dog_alert", PALDO_RED_ALERT: "paldo_alert"}
 ALERT_CUES = (STANDARD_CAPTOR_ALERT, *CUSTOM_ALERT_CHANNELS)
 ALERT_MUSIC_DUCK = .45
 MUSIC_DUCK = .35
@@ -41,6 +42,7 @@ CUE_VOLUMES = {
     STANDARD_CAPTOR_ALERT: .85,
     RED_ALERT: 1.0,
     DOG_RED_ALERT: 1.0,
+    PALDO_RED_ALERT: 1.0,
     "captor_lost_player": .45,
     "door_open": .35,
     "door_close": .35,
@@ -280,7 +282,7 @@ class AudioManager:
                 channel.set_volume(volume)
             elif cue in CUSTOM_ALERT_CHANNELS:
                 self.music_gain = min(self.music_gain, ALERT_MUSIC_DUCK)
-                self.apply_music_volume()
+                self.apply_music_volume(upcoming_alert=True)
                 self.mix_effects(upcoming_alert=(channel, sound, attenuation))
             else:
                 channel.set_volume(0)
@@ -335,31 +337,30 @@ class AudioManager:
         self.step_cue = None
         self.step_pending = False
 
-    def captor_transition(self, previous, current, *, custom_alert=False, is_dog=False):
+    def captor_transition(self, previous, current, *, alert_cue=STANDARD_CAPTOR_ALERT):
         if previous == current:
             return
         if current == "suspicious":
             self.play("captor_suspicious")
         elif current == "chase":
             self.update_pursuit(("chase",))
-            if not (is_dog or custom_alert):
+            if alert_cue not in CUSTOM_ALERT_CHANNELS:
                 self.play(STANDARD_CAPTOR_ALERT)
                 return
-            cue = DOG_RED_ALERT if is_dog else RED_ALERT
             # Several captors may confirm detection within the same gameplay update.
-            if cue not in self.alerts_requested:
-                self.alerts_requested.add(cue)
-                if self.playing_clip(self.playing.get(cue)):
-                    self.alerts_pending.add(cue)
+            if alert_cue not in self.alerts_requested:
+                self.alerts_requested.add(alert_cue)
+                if self.playing_clip(self.playing.get(alert_cue)):
+                    self.alerts_pending.add(alert_cue)
                 else:
-                    self.alerts_pending.discard(cue)
-                    self.play(cue)
+                    self.alerts_pending.discard(alert_cue)
+                    self.play(alert_cue)
         elif previous == "chase":
             self.play("captor_lost_player")
 
-    def captor_caught(self, *, custom_alert, red_detected):
+    def captor_caught(self, *, alert_cue, red_detected):
         self.stop(keep_red_alert=True)
-        if custom_alert and not red_detected:
+        if alert_cue == RED_ALERT and not red_detected:
             self.play(RED_ALERT)
         self.play_sequence("player_caught")
 
@@ -377,6 +378,8 @@ class AudioManager:
             return
         while self.queued and not channel.get_busy():
             next_cue = self.queued[0][0]
+            if next_cue == "result_failed" and self.playing_clip(self.playing.get(PALDO_RED_ALERT)):
+                return
             if self.music_track is not None and (next_cue.startswith("result_") or next_cue == "level_unlocked"):
                 return
             cue, distance = self.queued.popleft()
@@ -414,12 +417,18 @@ class AudioManager:
             return self.chase_track, CHASE_MUSIC_GAIN
         return self.gameplay_track, GAMEPLAY_MUSIC_GAIN
 
-    def apply_music_volume(self, *, step_peak=None):
+    def alert_playing(self):
+        return any(self.playing_clip(self.playing.get(cue)) for cue in ALERT_CUES)
+
+    def apply_music_volume(self, *, step_peak=None, upcoming_alert=False):
         if pg.mixer.get_init() is not None:
             profile = min(1.0, self.music_profile_gain * self.music_volume / MUSIC_VOLUME_DEFAULT)
             volume = 0 if self.muted else self.master_volume * profile * self.music_gain * self.music_fade
             reserved = self.step_peak() if step_peak is None else step_peak
             available = max(0.0, MIX_PEAK_CEILING - reserved)
+            # A louder track may still be fading when an alert and footsteps start together.
+            if upcoming_alert or self.alert_playing():
+                available *= .5
             self.music_output_gain = min(volume, available)
             pg.mixer.music.set_volume(self.music_output_gain)
 
@@ -465,7 +474,7 @@ class AudioManager:
         gain = MUSIC_DUCK if self.intro is not None else 1.0
         if self.music_state not in (MusicState.GAMEPLAY, MusicState.CHASE):
             return gain
-        if any(self.playing_clip(self.playing.get(cue)) for cue in ALERT_CUES):
+        if self.alert_playing():
             gain = min(gain, ALERT_MUSIC_DUCK)
         if self.step_cue in self.clips:
             if self.step_cue == "footstep_sprint":

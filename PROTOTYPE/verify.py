@@ -15,7 +15,7 @@ from assets import MAP, PARKING, PLAYABLE_MAP, REVISED_MAP
 from audio import (ALERT_MUSIC_DUCK, AudioManager, CHASE_MUSIC_GAIN, CHASE_TRACK, CUE_VOLUMES,
                    DOG_RED_ALERT, GAMEPLAY_MUSIC_GAIN, GAMEPLAY_TRACK, LEVEL_START, MENU_MUSIC_GAIN,
                    MENU_TRACK, MIX_PEAK_CEILING, MUSIC_DUCK, MUSIC_FADE_SECONDS,
-                   MUSIC_RESTORE_SECONDS, MusicState, RED_ALERT, STANDARD_CAPTOR_ALERT)
+                   MUSIC_RESTORE_SECONDS, MusicState, PALDO_RED_ALERT, RED_ALERT, STANDARD_CAPTOR_ALERT)
 from gameplay import (DOG_CLOCKWISE_8, PATROL_RED, PATROL_WHITE, Guard, Hall,
                       heading_to_direction_8, vector_to_direction_8)
 from hearing import transmission
@@ -318,20 +318,20 @@ def verify_immediate_red_alert(app):
         def requests():
             return sum(call.args == (RED_ALERT,) for call in play.call_args_list)
 
-        audio.captor_transition("idle", "patrol", custom_alert=True)
+        audio.captor_transition("idle", "patrol", alert_cue=RED_ALERT)
         assert not alert.get_busy()
-        audio.captor_transition("patrol", "chase", custom_alert=True)
+        audio.captor_transition("patrol", "chase", alert_cue=RED_ALERT)
         assert alert.get_sound() is clip and requests() == 1
         assert audio.music_state is MusicState.CHASE and audio.resume_music_state is MusicState.CHASE
         audio.captor_transition("suspicious", "chase")
         assert audio.channels["captor"].get_sound() is audio.clips[STANDARD_CAPTOR_ALERT][0]
-        audio.captor_transition("search", "chase", custom_alert=True)
+        audio.captor_transition("search", "chase", alert_cue=RED_ALERT)
         assert requests() == 1 and not audio.alerts_pending
         audio.update(0)
-        audio.captor_transition("chase", "chase", custom_alert=True)
+        audio.captor_transition("chase", "chase", alert_cue=RED_ALERT)
         assert requests() == 1
-        audio.captor_transition("chase", "search", custom_alert=True)
-        audio.captor_transition("search", "chase", custom_alert=True)
+        audio.captor_transition("chase", "search", alert_cue=RED_ALERT)
+        audio.captor_transition("search", "chase", alert_cue=RED_ALERT)
         assert requests() == 1 and RED_ALERT in audio.alerts_pending
         alert.stop()  # Advance past the first clip without delaying the suite.
         audio.update(0)
@@ -362,7 +362,7 @@ def verify_immediate_red_alert(app):
         assert hall.captor is hall.archivist and alert.get_sound() is clip and requests() == 4
         app.show("gameplay", "records_archive")
         audio.toggle_mute()
-        audio.captor_transition("suspicious", "chase", custom_alert=True)
+        audio.captor_transition("suspicious", "chase", alert_cue=RED_ALERT)
         assert audio.music_state is MusicState.CHASE and not alert.get_busy()
         audio.toggle_mute()
     app.show("landing", "senate_hall")
@@ -394,7 +394,7 @@ def verify_dog_red_alert(app):
         def bark_requests():
             return sum(call.args == (DOG_RED_ALERT,) for call in play.call_args_list)
 
-        audio.captor_transition("suspicious", "chase", custom_alert=True)
+        audio.captor_transition("suspicious", "chase", alert_cue=RED_ALERT)
         audio.update_footsteps(.05, 0)
         step_clip = step.get_sound()
         hall.update(data.DOG_ALERT_SECONDS + .02, Keys())
@@ -407,13 +407,13 @@ def verify_dog_red_alert(app):
         assert peak + audio.music_output_gain <= MIX_PEAK_CEILING
         assert audio.music_gain <= ALERT_MUSIC_DUCK
 
-        audio.captor_transition("search", "chase", is_dog=True)
+        audio.captor_transition("search", "chase", alert_cue=DOG_RED_ALERT)
         assert bark_requests() == 1 and DOG_RED_ALERT not in audio.alerts_pending
         audio.update(0)
-        audio.captor_transition("chase", "chase", is_dog=True)
+        audio.captor_transition("chase", "chase", alert_cue=DOG_RED_ALERT)
         assert bark_requests() == 1
-        audio.captor_transition("chase", "search", is_dog=True)
-        audio.captor_transition("search", "chase", is_dog=True)
+        audio.captor_transition("chase", "search", alert_cue=DOG_RED_ALERT)
+        audio.captor_transition("search", "chase", alert_cue=DOG_RED_ALERT)
         assert bark_requests() == 1 and DOG_RED_ALERT in audio.alerts_pending
         bark.stop()
         audio.update(0)
@@ -426,11 +426,87 @@ def verify_dog_red_alert(app):
         assert not bark.get_busy() and not human.get_busy() and not audio.alerts_pending
 
         audio.toggle_mute()
-        audio.captor_transition("suspicious", "chase", is_dog=True)
+        audio.captor_transition("suspicious", "chase", alert_cue=DOG_RED_ALERT)
         assert not bark.get_busy() and audio.music_state is MusicState.CHASE
         audio.toggle_mute()
     app.show("landing", "senate_hall")
     print("PASS: dog bark on chase, separate human and footstep channels, reacquisition, capture, mute, restart")
+
+
+def verify_paldo_red_alert(app):
+    audio = app.audio
+    paldo = audio.channels["paldo_alert"]
+    clip = audio.clips[PALDO_RED_ALERT][0]
+    source = Path(__file__).resolve().parent / "AUDIO" / "SFX" / "official" / f"{PALDO_RED_ALERT}.wav"
+    assert abs(clip.get_length() - 4.063) < .001 and clip.get_volume() == 1
+    assert clip.get_raw() == pg.mixer.Sound(str(source)).get_raw()
+
+    with patch.object(audio, "play", wraps=audio.play) as play:
+        def paldo_requests():
+            return sum(call.args == (PALDO_RED_ALERT,) for call in play.call_args_list)
+
+        positions = (
+            ("senate_hall", (640, 400)),
+            ("parking_lot", (1070, 300)),
+            ("records_archive", data.archive_point((233, 285))),
+        )
+        for expected, (level_id, position) in enumerate(positions, 1):
+            app.show("gameplay", level_id)
+            hall = app.scene
+            guard = hall.guard
+            guard.position.update(position)
+            guard.vision_heading = 90
+            hall.player.position.update(guard.position + pg.Vector2(0, 96))
+            hall.update(.02, Keys())
+            assert guard.vision_state == "suspicious" and not paldo.get_busy(), level_id
+            hall.update(data.SUSPICION_SECONDS + .01, Keys())
+            assert guard.vision_state == "chase" and audio.music_state is MusicState.CHASE, level_id
+            assert hall.result is None and paldo.get_sound() is clip and paldo_requests() == expected
+            hall.update(.01, Keys())
+            assert paldo_requests() == expected
+
+        audio.update(0)
+        audio.captor_transition("chase", "return", alert_cue=PALDO_RED_ALERT)
+        audio.captor_transition("return", "chase", alert_cue=PALDO_RED_ALERT)
+        assert paldo_requests() == 3 and PALDO_RED_ALERT in audio.alerts_pending
+        paldo.stop()
+        audio.update(0)
+        assert paldo.get_sound() is clip and paldo_requests() == 4
+
+        # Exercise a loud track still fading into chase while all three alerts overlap.
+        audio.music_profile_gain = MENU_MUSIC_GAIN
+        audio.music_fade = 1.0
+        audio.captor_transition("suspicious", "chase", alert_cue=RED_ALERT)
+        audio.captor_transition("suspicious", "chase", alert_cue=DOG_RED_ALERT)
+        audio.update_footsteps(0, .05)
+        concurrent = tuple(audio.channels[key] for key in ("paldo_alert", "red_alert", "dog_alert", "step"))
+        assert all(channel.get_busy() and channel.get_volume() > 0 for channel in concurrent)
+        peak = sum(audio.clip_output_peaks[channel.get_sound()] * channel.get_volume() for channel in concurrent)
+        assert concurrent[-1].get_volume() == 1 and peak + audio.music_output_gain <= MIX_PEAK_CEILING
+
+        hall.player.position.update(guard.position)
+        hall.update(0, Keys())
+        assert hall.captor is guard and paldo.get_sound() is clip and paldo_requests() == 4
+        hall.update(app.art.duration("caught") + .1, Keys())
+        assert app.scene.name == "failed" and paldo.get_sound() is clip
+        sequence = audio.channels["sequence"]
+        sequence.stop()
+        audio.update(MUSIC_FADE_SECONDS + .1)
+        assert audio.music_track is None and not sequence.get_busy()
+        assert audio.queued[0][0] == "result_failed"
+        paldo.stop()
+        audio.update(0)
+        assert sequence.get_sound() is audio.clips["result_failed"][0]
+
+        audio.play(PALDO_RED_ALERT)
+        app.restart_level()
+        assert not paldo.get_busy() and not audio.alerts_pending and not audio.queued
+        audio.toggle_mute()
+        audio.captor_transition("suspicious", "chase", alert_cue=PALDO_RED_ALERT)
+        assert not paldo.get_busy()
+        audio.toggle_mute()
+    app.show("landing", "senate_hall")
+    print("PASS: suited captor audio in all three levels, separate alerts, and FAILED melody after Paldo")
 
 
 def verify_level_start(app):
@@ -2114,6 +2190,7 @@ def verify(save):
     verify_shared_music(app)
     verify_immediate_red_alert(app)
     verify_dog_red_alert(app)
+    verify_paldo_red_alert(app)
     verify_level_start(app)
     verify_vision(app)
     verify_document_art(app)
