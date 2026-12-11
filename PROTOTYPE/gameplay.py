@@ -1306,6 +1306,8 @@ class Hall:
         )
         sprint_time = walking_time_moved = 0.0
         sprint_position = None
+        audio = self.app.audio
+        step_origin = self.player.position.copy() if audio.footstep_debug else None
         if vector.length_squared():
             direction = vector.normalize()
             requested = keys[pg.K_LSHIFT] or keys[pg.K_RSHIFT]
@@ -1325,9 +1327,13 @@ class Hall:
                     walking_time_moved = walking_time
         if self.in_senate:
             self.update_sprint_noise(dt, sprint_time, sprint_position)
-        self.app.audio.update_footsteps(walking_time_moved, sprint_time)
         sprint_remaining = self.sprint.remaining
         self.sprint.update(dt, sprint_time)
+        audio.update_footsteps(
+            walking_time_moved, sprint_time,
+            displacement=round(self.player.position.distance_to(step_origin), 2) if step_origin is not None else None,
+            sprint_state=self.sprint.state.name if audio.footstep_debug else None,
+        )
         if sprint_time and sprint_remaining > 0 and self.sprint.state is SprintState.COOLDOWN:
             self.app.audio.play("sprint_exhausted")
         self.hud.controls.update(dt, keys, self.sprint.state)

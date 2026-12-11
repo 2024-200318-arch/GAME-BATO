@@ -3,6 +3,7 @@ from array import array
 from collections import defaultdict, deque
 from enum import Enum, auto
 import json
+import os
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
@@ -16,13 +17,16 @@ MUSIC_DUCK = .35
 MUSIC_RESTORE_SECONDS = .35
 MUSIC_FADE_SECONDS = .22
 MUSIC_VOLUME_DEFAULT = .25
+GAMEPLAY_MUSIC_GAIN = .05
+CHASE_MUSIC_GAIN = .08
+MENU_MUSIC_GAIN = .35
 MIX_PEAK_CEILING = 10 ** (-1 / 20)
 MENU_TRACK = "bgm_main_menu.ogg"
 GAMEPLAY_TRACK = "bgm_stealth_gameplay.ogg"
 CHASE_TRACK = "bgm_chase.ogg"
 AUDIBLE_DISTANCE = 460
 CUE_VOLUMES = {
-    "footstep_stealth": .85,
+    "footstep_stealth": 1.0,
     "footstep_sprint": 1.0,
     "sprint_exhausted": .30,
     "player_caught": .80,
@@ -43,14 +47,20 @@ CUE_VOLUMES = {
     LEVEL_START: .75,
 }
 
-# Quiet boundaries between impacts in the supplied masters, measured in seconds.
-STEP_CUTS = {
-    "footstep_stealth": (0, .28, .61, .95, 1.31, 1.67, 2.07, 2.45, 3),
-    "footstep_sprint": (0, .23, .48, .71, .94, 1.18, 1.42, 1.66, 1.90, 2.14, 2.38, 2.62, 2.86, 3),
+# Start and end of each complete impact, including short fades outside its transient.
+STEP_RANGES = {
+    "footstep_stealth": (
+        (.010, .145), (.292, .465), (.640, .842), (1.004, 1.246),
+        (1.360, 1.599), (1.744, 1.986), (2.175, 2.417), (2.563, 2.797),
+    ),
+    "footstep_sprint": (
+        (0, .115), (.229, .376), (.499, .637), (.736, .889), (.965, 1.119),
+        (1.195, 1.353), (1.426, 1.569), (1.650, 1.800), (1.881, 2.013),
+        (2.110, 2.254), (2.365, 2.519), (2.601, 2.752), (2.872, 2.988),
+    ),
 }
-
-
-STEP_PEAK_TARGET = {"footstep_stealth": 10 ** (-5.5 / 20), "footstep_sprint": 10 ** (-2.5 / 20)}
+# Leave space under the combined mix ceiling for music and other effects.
+STEP_PEAK_TARGET = {"footstep_stealth": 10 ** (-6 / 20), "footstep_sprint": 10 ** (-2.5 / 20)}
 MAX_STEP_BOOST = 10 ** (12 / 20)
 
 
@@ -66,13 +76,14 @@ def approach(current, goal, delta):
     return current + max(-delta, min(delta, goal - current))
 
 
-def split_steps(sound, cuts, peak_target):
+def split_steps(sound, ranges, peak_target):
     rate, sample_size, channels = pg.mixer.get_init()
     frame_size = channels * abs(sample_size) // 8
     pcm = sound.get_raw()
-    ends = [round(second * rate) * frame_size for second in cuts]
+    fade_frames = max(1, round(rate * .003))
     clips = []
-    for start, end in zip(ends, ends[1:]):
+    for first, last in ranges:
+        start, end = (round(second * rate) * frame_size for second in (first, last))
         if start >= len(pcm):
             break
         step = pcm[start:end]
@@ -81,7 +92,11 @@ def split_steps(sound, cuts, peak_target):
             peak = max(map(abs, samples), default=0)
             if peak:
                 gain = min(MAX_STEP_BOOST, peak_target * 32767 / peak)
-                step = array("h", (round(sample * gain) for sample in samples)).tobytes()
+                last_frame = len(samples) // channels - 1
+                gains = [gain * min(1, frame / fade_frames, (last_frame - frame) / fade_frames)
+                         for frame in range(last_frame + 1)]
+                step = array("h", (round(sample * gains[index // channels])
+                                   for index, sample in enumerate(samples))).tobytes()
         clips.append(pg.mixer.Sound(buffer=step))
     return clips
 
@@ -119,6 +134,11 @@ class AudioManager:
             "footstep_sprint": FootstepCadence(.23),
         }
         self.step_cue = None
+        self.step_pending = False
+        self.footstep_debug = os.getenv("GAME_BATO_FOOTSTEP_DEBUG") == "1"
+        if self.footstep_debug:
+            self.step_sources = {}
+            self.step_trigger_count = 0
         try:
             if pg.mixer.get_init() is None:
                 pg.mixer.init(size=-16)
@@ -133,7 +153,7 @@ class AudioManager:
             source = directory / f"{cue}.wav" if cue == LEVEL_START else directory / "official" / f"{cue}.wav"
             try:
                 sound = pg.mixer.Sound(str(source))
-                clips = split_steps(sound, STEP_CUTS[cue], STEP_PEAK_TARGET[cue]) if cue in STEP_CUTS else [sound]
+                clips = split_steps(sound, STEP_RANGES[cue], STEP_PEAK_TARGET[cue]) if cue in STEP_RANGES else [sound]
             except (OSError, pg.error):
                 continue
             for clip in clips:
@@ -143,6 +163,8 @@ class AudioManager:
                 self.clip_output_peaks[clip] = source_peak * clip.get_volume()
             if clips:
                 self.clips[cue] = clips
+                if self.footstep_debug and cue in STEP_RANGES:
+                    self.step_sources[cue] = source
 
     def load_settings(self):
         if self.settings_path is None:
@@ -225,7 +247,15 @@ class AudioManager:
             if channel is None:
                 return None
         else:
-            channel.set_volume(0)
+            if group == "step":
+                if channel.get_busy():
+                    return None
+                reserve = self.clip_output_peaks[sound] * volume
+                self.apply_music_volume(step_peak=reserve)
+                self.mix_effects(step_peak=reserve)
+                channel.set_volume(volume)
+            else:
+                channel.set_volume(0)
             channel.play(sound, loops=0)
         self.next_variant[cue] = (index + 1) % len(clips)
         self.playing[cue] = channel, sound, attenuation
@@ -239,21 +269,43 @@ class AudioManager:
         self.mix_effects()
         return channel
 
-    def update_footsteps(self, walking_time, sprint_time):
+    def update_footsteps(self, walking_time, sprint_time, *, displacement=None, sprint_state=None):
         cue = "footstep_sprint" if sprint_time else "footstep_stealth" if walking_time else None
+        previous = self.step_cue
         if cue != self.step_cue:
-            self.stop_footsteps()
+            if previous is not None:
+                self.step_cadence[previous].step(0)
             self.step_cue = cue
+            self.step_pending = False
+            if self.footstep_debug and cue is None:
+                print(f"[footsteps] movement=stopped displacement={displacement} sprint={sprint_state}")
         if cue is not None and self.step_cadence[cue].step(sprint_time or walking_time):
-            self.play(cue, group="step")
+            self.step_pending = True
+        if not self.step_pending:
+            return
+        channel = self.channels.get("step")
+        if channel is not None and pg.mixer.get_init() is not None and channel.get_busy():
+            return
+        self.step_pending = False
+        sample = self.next_variant[cue] + 1
+        played = self.play(cue, group="step")
+        if played is not None and self.footstep_debug:
+            self.step_trigger_count += 1
+            movement = "sprint" if sprint_time else "walk"
+            busy = played.get_busy()
+            gain = played.get_volume() * self.clips[cue][sample - 1].get_volume()
+            print(f"[footsteps] movement={movement} displacement={displacement} sprint={sprint_state} "
+                  f"trigger={self.step_trigger_count} clip={cue}_{sample:02} channel=step/0 busy={busy} "
+                  f"gain={gain:.3f} bgm={self.music_output_gain:.3f} source={self.step_sources[cue]}")
 
     def stop_footsteps(self):
+        channel = self.channels.get("step")
+        if channel is not None and pg.mixer.get_init() is not None:
+            channel.stop()
         if self.step_cue is not None:
-            channel = self.channels.get("step")
-            if channel is not None and pg.mixer.get_init() is not None:
-                channel.stop()
             self.step_cadence[self.step_cue].step(0)
-            self.step_cue = None
+        self.step_cue = None
+        self.step_pending = False
 
     def captor_transition(self, previous, current):
         if previous == current:
@@ -304,7 +356,7 @@ class AudioManager:
     def music_target(self):
         state = self.music_state
         if state is MusicState.MENU:
-            return MENU_TRACK, .35
+            return MENU_TRACK, MENU_MUSIC_GAIN
         if state is MusicState.RESULTS:
             return None, 0.0
         if state is MusicState.PAUSED:
@@ -313,14 +365,15 @@ class AudioManager:
             track = self.chase_track if self.resume_music_state is MusicState.CHASE else self.gameplay_track
             return track, .05
         if state is MusicState.CHASE:
-            return self.chase_track, .15
-        return self.gameplay_track, .10
+            return self.chase_track, CHASE_MUSIC_GAIN
+        return self.gameplay_track, GAMEPLAY_MUSIC_GAIN
 
-    def apply_music_volume(self):
+    def apply_music_volume(self, *, step_peak=None):
         if pg.mixer.get_init() is not None:
             profile = min(1.0, self.music_profile_gain * self.music_volume / MUSIC_VOLUME_DEFAULT)
             volume = 0 if self.muted else self.master_volume * profile * self.music_gain * self.music_fade
-            available = max(0.0, MIX_PEAK_CEILING - self.step_peak())
+            reserved = self.step_peak() if step_peak is None else step_peak
+            available = max(0.0, MIX_PEAK_CEILING - reserved)
             self.music_output_gain = min(volume, available)
             pg.mixer.music.set_volume(self.music_output_gain)
 
@@ -378,14 +431,14 @@ class AudioManager:
     def step_peak(self):
         volume = self.master_volume * self.sfx_volume
         peak = 0.0
-        for cue in STEP_CUTS:
+        for cue in STEP_RANGES:
             playback = self.playing.get(cue)
             if self.playing_clip(playback):
                 _, clip, attenuation = playback
                 peak += self.clip_output_peaks[clip] * volume * attenuation
         return peak
 
-    def mix_effects(self):
+    def mix_effects(self, *, step_peak=None):
         volume = self.master_volume * self.sfx_volume
         shared = []
         for cue, playback in self.playing.items():
@@ -393,12 +446,13 @@ class AudioManager:
                 continue
             channel, clip, attenuation = playback
             gain = volume * attenuation
-            if cue in STEP_CUTS:
+            if cue in STEP_RANGES:
                 channel.set_volume(gain)
             else:
                 shared.append((channel, gain, self.clip_output_peaks[clip] * gain))
         # Reserve headroom for the full-scale music bus and the current step.
-        available = max(0.0, MIX_PEAK_CEILING - self.music_output_gain - self.step_peak())
+        reserved = self.step_peak() if step_peak is None else step_peak
+        available = max(0.0, MIX_PEAK_CEILING - self.music_output_gain - reserved)
         demand = sum(peak for _, _, peak in shared)
         scale = available / demand if demand > available else 1.0
         for channel, gain, _ in shared:
@@ -435,3 +489,27 @@ class AudioManager:
             self.stop()
         self.apply_music_volume()
         self.save_settings()
+
+
+def diagnose_footsteps():
+    """Play each cached impact at full volume with music and all other cues silent."""
+    audio = AudioManager()
+    for cue in STEP_RANGES:
+        clips = audio.clips.get(cue)
+        if not clips:
+            raise RuntimeError(f"The mixer could not load {cue}.wav")
+        for index, clip in enumerate(clips, 1):
+            channel = audio.play(cue, group="step")
+            if channel is None or not channel.get_busy():
+                raise RuntimeError(f"The mixer did not start {cue}_{index:02}")
+            peak = audio.clip_output_peaks[clip]
+            print(f"{cue}_{index:02} duration={clip.get_length():.3f}s channel=step/0 "
+                  f"busy=True gain={channel.get_volume():.3f} peak={peak:.3f} bgm=0")
+            pg.time.wait(round(clip.get_length() * 1000) + 120)
+
+
+if __name__ == "__main__":
+    try:
+        diagnose_footsteps()
+    finally:
+        pg.mixer.quit()

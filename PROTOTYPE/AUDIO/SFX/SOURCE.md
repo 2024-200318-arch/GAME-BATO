@@ -4,7 +4,7 @@ The project owner cleared the 18 previously generated ElevenLabs recordings, the
 
 | WAV filename | Category | Source | Event | Volume |
 | --- | --- | --- | --- | ---: |
-| `footstep_stealth.wav` | Player | ElevenLabs | Actual walking displacement | 85% |
+| `footstep_stealth.wav` | Player | ElevenLabs | Actual walking displacement | 100% |
 | `footstep_sprint.wav` | Player | ElevenLabs | Actual sprint displacement | 100% |
 | `sprint_exhausted.wav` | Player | ElevenLabs | Sprint stamina reaches zero | 30% |
 | `player_caught.wav` | Player | ElevenLabs | Captor contact ends the attempt | 80% |
@@ -32,9 +32,9 @@ Convert authorized MP3 sources with `python -m pip install imageio-ffmpeg`, then
 
 ## Integration
 
-`PROTOTYPE/audio.py` caches WAVs at launch. It slices the walk and sprint recordings at measured quiet boundaries into in-memory samples. A single movement channel advances every 0.55 seconds of walking or 0.23 seconds of sprinting and stops when actual movement ends or changes mode. Captor hearing independently uses the existing 0.20-second sprint noise cadence and the same wall and door attenuation. Environmental playback drops with distance from the player.
+`PROTOTYPE/audio.py` caches eight walking and thirteen sprint impacts sliced from the official recordings at launch. Each slice starts just before contact and ends after the impact decays. A dedicated mixer channel schedules a step immediately on movement, then every 0.55 seconds of walking or 0.23 seconds of sprinting. Stops and mode changes reset scheduling while the current sample finishes. Pause, restart and mute stop the channel immediately. Captor hearing independently uses the existing 0.20-second sprint noise cadence and the same wall and door attenuation. Environmental playback drops with distance from the player.
 
-The original footstep WAVs are backed up in `SFX/originals/`. The gameplay copies in `SFX/official/` use 12 dB of linear gain for walking and 17 dB for sprinting, applied with the bundled FFmpeg `volume` filter. Their peaks are −7.2 and −4.2 dBFS respectively. The conversion preserves timing and dynamics. The movement channel keeps priority when the mixer needs extra headroom.
+The original footstep WAVs are backed up in `SFX/originals/`. The gameplay copies in `SFX/official/` use 12 dB of linear gain for walking and 17 dB for sprinting, applied with the bundled FFmpeg `volume` filter. Their peaks are −7.2 and −4.2 dBFS respectively. Runtime slices use short edge fades and bounded peak normalization to keep walking softer than sprinting. The mixed output reserves headroom under −1 dBFS. Default music gains are 35% in the menu, 5% in gameplay and 8% in a chase, with additional ducking during movement.
 
 `App.start_level()` is the common entry point for new attempts. Call it with the level factory. The mission cue ducks the music during playback, and pause and inventory stop movement effects. A new attempt clears any queued outcome audio. Capture, exit, result, and unlock cues use one sequence channel. Result and unlock audio wait for background music to fade out.
 
@@ -43,3 +43,5 @@ Register a shared cue in `CUE_VOLUMES`, install its WAV under `SFX/official/`, a
 Master, SFX, and music gains are independent. `AudioManager.set_volumes()` and **M** persist preferences in the local `data/audio.json` sidecar. The current menus expose mute via **M**. Missing WAVs, optional music, or an unavailable mixer leave gameplay running.
 
 Run `python PROTOTYPE/verify.py` for automatic coverage and `python PROTOTYPE/main.py` for interactive play. Senate Hall and Parking Lot share the same audio hooks. The suite exercises future-level audio through a second scene factory and a different document count.
+
+Run `python PROTOTYPE/audio.py` to audition each footstep at full gain with music and other effects silent. Set `GAME_BATO_FOOTSTEP_DEBUG=1` before launching the game to log step triggers, displacement, sprint state, mixer channel, effective gains and source file. The log is disabled by default.

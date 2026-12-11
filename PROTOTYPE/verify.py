@@ -12,8 +12,9 @@ os.environ.setdefault("SDL_AUDIODRIVER", "dummy")
 import pygame as pg
 
 from assets import MAP, PARKING, PLAYABLE_MAP, REVISED_MAP
-from audio import (AudioManager, CHASE_TRACK, CUE_VOLUMES, GAMEPLAY_TRACK, LEVEL_START, MENU_TRACK,
-                   MIX_PEAK_CEILING, MUSIC_DUCK, MUSIC_FADE_SECONDS, MUSIC_RESTORE_SECONDS, MusicState)
+from audio import (AudioManager, CHASE_MUSIC_GAIN, CHASE_TRACK, CUE_VOLUMES, GAMEPLAY_MUSIC_GAIN,
+                   GAMEPLAY_TRACK, LEVEL_START, MENU_MUSIC_GAIN, MENU_TRACK, MIX_PEAK_CEILING,
+                   MUSIC_DUCK, MUSIC_FADE_SECONDS, MUSIC_RESTORE_SECONDS, MusicState)
 from gameplay import (DOG_CLOCKWISE_8, PATROL_RED, PATROL_WHITE, Guard, Hall,
                       heading_to_direction_8, vector_to_direction_8)
 from hearing import transmission
@@ -41,13 +42,16 @@ def verify_audio_events(app):
                    for clip in audio.clips[cue])
     assert len(audio.clips["footstep_stealth"]) == 8 and len(audio.clips["footstep_sprint"]) == 13
     for cue, gain, quietest, ceiling in (
-        ("footstep_stealth", .85, -8, -5.5),
+        ("footstep_stealth", 1.0, -8, -6),
         ("footstep_sprint", 1.0, -7, -2.5),
     ):
         assert CUE_VOLUMES[cue] == gain
         for clip in audio.clips[cue]:
-            peak = max(map(abs, array("h", clip.get_raw()))) / 32768
+            samples = array("h", clip.get_raw())
+            peak = max(map(abs, samples)) / 32768
             assert 10 ** (quietest / 20) <= peak <= 10 ** (ceiling / 20), (cue, peak)
+            assert max(map(abs, samples[:4410])) >= .1 * 32768, (cue, "late impact")
+            assert clip.get_length() < audio.step_cadence[cue].interval
     distant = audio.play("door_open", distance=230)
     assert distant.get_busy() and distant.get_volume() == .5
     assert audio.play("door_open", distance=230) is distant
@@ -98,18 +102,30 @@ def verify_audio_events(app):
 
     audio.stop()
     with patch.object(audio, "play", wraps=audio.play) as play:
+        step = audio.channels["step"]
         audio.update_footsteps(.05, 0)
+        first = step.get_sound()
         for _ in range(11):
             audio.update_footsteps(.05, 0)
+        assert step.get_sound() is first and audio.step_pending
+        assert [entry.args for entry in play.call_args_list] == [("footstep_stealth",)]
+        step.stop()  # Advance the mixer independently of the simulated frame times above.
+        audio.update_footsteps(.01, 0)
         assert [entry.args for entry in play.call_args_list] == [("footstep_stealth",)] * 2
-        step = audio.channels["step"]
         walking = step.get_sound()
         audio.update_footsteps(0, .05)
+        assert step.get_sound() is walking and audio.step_pending
+        step.stop()
+        audio.update_footsteps(0, .01)
         assert step.get_busy() and step.get_sound() != walking
-        for _ in range(5):
-            audio.update_footsteps(0, .05)
+        step.stop()
+        audio.update_footsteps(0, .22)
         assert [entry.args for entry in play.call_args_list][-2:] == [("footstep_sprint",)] * 2
+        sprinting = step.get_sound()
         audio.update_footsteps(0, 0)
+        assert step.get_busy() and step.get_sound() is sprinting and not audio.step_pending
+        assert play.call_count == 4
+        audio.stop()
         assert not step.get_busy()
 
     class SmallMission(Hall):
@@ -207,7 +223,7 @@ def verify_shared_music(app):
         app.show("story")
         settle()
         assert audio.music_track == MENU_TRACK and not load.called
-        volume(.35)
+        volume(MENU_MUSIC_GAIN)
 
         app.handle(pg.event.Event(pg.KEYDOWN, key=pg.K_s))
         hall = app.scene
@@ -215,33 +231,35 @@ def verify_shared_music(app):
         assert audio.music_track == MENU_TRACK and audio.music_fade < 1 and not load.called
         settle()
         assert audio.music_track == GAMEPLAY_TRACK and load.call_count == 1
-        volume(.10 * MUSIC_DUCK)
+        volume(GAMEPLAY_MUSIC_GAIN * MUSIC_DUCK)
         audio.intro[0].stop()
         audio.update(.35)
-        volume(.10)
+        volume(GAMEPLAY_MUSIC_GAIN)
         audio.update_pursuit(("patrol", "suspicious"))
         audio.update_footsteps(.05, 0)
         audio.update(.2)
-        volume(.07)
+        volume(GAMEPLAY_MUSIC_GAIN * .70)
         audio.update_footsteps(0, .05)
         audio.update(.2)
         assert audio.music_track == GAMEPLAY_TRACK and load.call_count == 1
-        volume(.05)
+        volume(GAMEPLAY_MUSIC_GAIN * .50)
 
+        step = audio.channels["step"]
+        step.stop()
         audio.update_footsteps(0, .23)
         alert = audio.play("captor_alert")
-        step = audio.channels["step"]
-        assert alert.get_volume() < 1
+        assert 0 < alert.get_volume() < 1
         assert step.get_volume() == 1
         assert (audio.clip_output_peaks[alert.get_sound()] * alert.get_volume()
                 + audio.clip_output_peaks[step.get_sound()] + audio.music_output_gain) <= MIX_PEAK_CEILING
+        step.stop()
         audio.update_pursuit(("chase", "suspicious"))
         settle()
         assert audio.music_track == CHASE_TRACK and load.call_count == 2
-        volume(.15 * .45 if alert.get_busy() else .09)
+        volume(CHASE_MUSIC_GAIN * (.45 if alert.get_busy() else .60))
         alert.stop()
         audio.update(.35)
-        volume(.09)
+        volume(CHASE_MUSIC_GAIN * .60)
         audio.update_pursuit(("chase", "chase"))
         audio.update_pursuit(("return", "chase"))
         settle()
@@ -259,19 +277,19 @@ def verify_shared_music(app):
         app.scene.activate(0)
         settle()
         assert app.scene is hall and audio.intro is None and audio.music_track == CHASE_TRACK
-        volume(.15)
+        volume(CHASE_MUSIC_GAIN)
         audio.update_pursuit(("return", "idle"))
         settle()
         assert audio.music_track == GAMEPLAY_TRACK and load.call_count == 3
 
         audio.music_volume = .125
         audio.update(0)
-        volume(.05)
+        volume(GAMEPLAY_MUSIC_GAIN * .50)
         audio.music_volume = .25
         audio.toggle_mute()
         volume(0)
         audio.toggle_mute()
-        volume(.10)
+        volume(GAMEPLAY_MUSIC_GAIN)
         result = LevelResult("senate_hall", 1, frozenset(), frozenset(data.PAGES), True)
         app.show_result(result)
         assert audio.music_state is MusicState.RESULTS and pg.mixer.music.get_busy()
@@ -309,7 +327,7 @@ def verify_level_start(app):
         app.audio.update(MUSIC_FADE_SECONDS)
         app.audio.update(MUSIC_FADE_SECONDS)
         assert pg.mixer.music.get_busy()
-        normal_music_volume = app.audio.master_volume * .10
+        normal_music_volume = app.audio.master_volume * GAMEPLAY_MUSIC_GAIN
         ducked_music_volume = pg.mixer.music.get_volume()
         assert abs(ducked_music_volume - normal_music_volume * MUSIC_DUCK) <= 1 / 128
         app.audio.update(.05)
