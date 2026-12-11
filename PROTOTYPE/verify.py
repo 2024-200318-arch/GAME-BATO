@@ -8,11 +8,12 @@ import warnings
 os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
 import pygame as pg
 
-from assets import MAP, PARKING
-from gameplay import Guard, Hall, advance
+from assets import MAP, PARKING, PLAYABLE_MAP, REVISED_MAP
+from gameplay import PATROL_RED, PATROL_WHITE, Guard, Hall
 from level_result import LevelResult, ResultType
 import level_data as data
 from main import App
+from navigation import advance, body
 from progress import LevelProgress, read_progress
 from results import CELEBRATION_START
 from sprint import SprintState
@@ -63,22 +64,252 @@ def verify_document_art(app):
     assert hall.page is not None and hall.page.get_at((0, 0)).a == 0
     sprite_color = hall.page.get_at(hall.page.get_rect().center)
     assert sprite_color.a >= 250
-    for x, y in ((78, 102), (126, 144)):
+    for x, y in ((0, 0), (319, 0), (319, 213)):
         hall.camera.update(x, y)
         hall.advance_clock(430)
         hall.draw(app.canvas)
         for position in data.PAGES.values():
             bob = math.sin(hall.elapsed * 3 + position[0] * .03) * 4
             point = hall.project((position[0], position[1] + bob))
+            if not app.canvas.get_rect().collidepoint(point):
+                continue
             actual = app.canvas.get_at(point)
             assert all(abs(a - b) <= 4 for a, b in zip(sprite_color[:3], actual[:3]))
 
     # Touch the lower edge of the fixed pickup box while the art floats upward.
     x, y = data.PAGES["page_01"]
     hall.advance_clock(400)
-    hall.player.position.update(x, y + 24)
+    hall.player.position.update(x, y + 23)
     hall.update(0, Keys())
     assert hall.pages == {"page_01"}
+
+
+def verify_patrol_route(app):
+    hall = Hall(app)
+    guard = hall.guard
+    left, top = data.world_point((659, 157))
+    right, bottom = data.world_point((877, 851))
+
+    def on_loop(point):
+        x, y = point
+        return ((x in (left, right) and top <= y <= bottom)
+                or (y in (top, bottom) and left <= x <= right))
+
+    assert on_loop(guard.position), ("Patrol spawn is off the painted route", guard.position)
+    assert set(data.PATROL_DOTS) == {point for segment in data.PATROL_SEGMENTS for point in segment}
+    assert all(hall.navigation.clear_segment(a, b) for segment in data.PATROL_SEGMENTS
+               for a, b in zip(segment, segment[1:]))
+    assert all(hall.map.get_at(point).b < 190
+               for point in map(data.world_point, data.PAINTED_PATROL_DOTS))
+
+    def check_markers():
+        active = guard.active_patrol_segment
+        reds = set() if active is None else set(data.PATROL_SEGMENTS[active])
+        for camera in ((0, 0), (131.5, 203.5)):
+            hall.camera.update(camera)
+            markers = pg.Surface((960, 640), pg.SRCALPHA)
+            hall.draw_patrol_dots(markers)
+            offset_x, offset_y = hall.project((0, 0))
+            visible = [point for point in data.PATROL_DOTS
+                       if markers.get_rect().inflate(-8, -8).collidepoint(hall.project(point))]
+            expected = pg.Surface(markers.get_size(), pg.SRCALPHA)
+            for x, y in data.PATROL_DOTS:
+                pg.draw.circle(expected, "white", (x + offset_x, y + offset_y), 4)
+            actual_mask, expected_mask = map(pg.mask.from_surface, (markers, expected))
+            assert actual_mask.overlap_area(expected_mask, (0, 0)) == actual_mask.count() == expected_mask.count()
+            for point in visible:
+                color = PATROL_RED if point in reds else PATROL_WHITE
+                assert markers.get_at(hall.project(point)) == pg.Color(color)
+        return active
+
+    assert check_markers() == 0
+    # Keep the player out of sight and use alternating time steps to exercise
+    # short frames and frames that reach a turning point with time left.
+    player = pg.Vector2(data.world_point((65, 910)))
+    corners = {(left, top), (right, top), (right, bottom), (left, bottom)}
+    turns = set()
+    active = guard.active_patrol_segment
+    for frame in range(900):
+        guard.update(.05 if frame % 2 else 1 / 60, player, hall.solids)
+        assert on_loop(guard.position) and hall.navigation.clear(guard.position), guard.position
+        if guard.active_patrol_segment != active:
+            assert guard.state == "idle" and tuple(guard.position) == data.PATROL_SEGMENTS[active][-1]
+            active = (active + 1) % len(data.PATROL_SEGMENTS)
+            assert check_markers() == active
+            turns.add(tuple(guard.position))
+    assert corners <= turns, turns
+
+    guard = hall.guard = Guard(hall.navigation)
+    spotted = guard.position + pg.Vector2(24, 63)
+    guard.update(.1, spotted, hall.solids)
+    assert guard.state == "suspicious" and check_markers() is None
+    guard.update(0, player, hall.solids)
+    assert guard.state == "idle" and check_markers() == 0
+    guard.update(.1, spotted, hall.solids)
+    guard.update(data.SUSPICION_SECONDS, spotted, hall.solids)
+    assert guard.state == "chase" and check_markers() is None
+    guard.update(.2, spotted, hall.solids)
+    assert not on_loop(guard.position)
+    for _ in range(math.ceil(data.LOST_SIGHT_SECONDS * 60) + 1):
+        guard.update(1 / 60, player, hall.solids)
+        if guard.state == "return":
+            break
+    assert guard.state == "return" and check_markers() is None
+    for _ in range(180):
+        guard.update(1 / 60, player, hall.solids)
+        if guard.state == "patrol":
+            break
+    assert tuple(guard.position) in data.PATROL_DOTS
+    assert check_markers() == guard.index
+    guard.update(.05, player, hall.solids)
+    assert on_loop(guard.position)
+    print("PASS: shared patrol dots, corner stops, active colors, camera alignment, and chase rejoin")
+
+
+def verify_level_layout(app):
+    hall = Hall(app)
+    revised = app.art.load(REVISED_MAP)
+    assert revised and revised.get_size() == data.ART_SIZE
+    playable = app.art.load(PLAYABLE_MAP)
+    assert playable.get_size() == data.ART_SIZE
+    assert playable.get_at((767, 446)) == revised.get_at((767, 446))
+    assert playable.get_at((480, 500)) != revised.get_at((480, 500))
+    navigation = hall.navigation
+    reachable = navigation.reachable(data.SPAWN)
+    assert reachable and all(body(point).collidelist(hall.solids) == -1 for point in reachable)
+    assert all(navigation.connection(point) in reachable
+               for point in (*data.PAGES.values(), data.EXIT, data.GUARD_SPAWN, *data.PATROL_DOTS))
+    doors = {door.room: pg.Rect(data.world_rect(door.bounds)) for door in data.DOORWAYS}
+
+    def traverse(start, end, speed, doorway):
+        position = pg.Vector2(start)
+        crossed = False
+        route = navigation.path(start, end)
+        assert route, (start, end)
+        for point in route:
+            for _ in range(900):
+                travel = pg.Vector2(point) - position
+                if travel.length_squared() < .0001:
+                    break
+                for door in hall.doors:
+                    door.update(1 / 60, (position,))
+                advance(position, travel.clamp_magnitude(speed / 60),
+                        hall.solids + hall.door_blockers)
+                assert navigation.clear(position), position
+                crossed |= doorway.collidepoint(position)
+            else:
+                raise AssertionError(f"Movement stuck at {position} approaching {point}")
+        assert crossed, (start, end, doorway)
+
+    for room, layout, door in zip(data.ROOMS, data.DOORWAYS, hall.doors):
+        assert room.name == layout.room
+        points = tuple(map(data.world_point, room.floor_points))
+        assert all(navigation.connection(point) in reachable for point in points), room.name
+        traverse(data.SPAWN, points[-1], data.WALK_SPEED, doors[room.name])
+        traverse(points[-1], data.EXIT, data.RUN_SPEED, doors[room.name])
+
+        # Find a horizontal sightline inside the opening, then test both
+        # physical blocking and the shared visibility mask.
+        for y in range(door.barrier.top + 12, door.barrier.bottom - 2):
+            origin = pg.Vector2(door.barrier.centerx - 25, y)
+            target = pg.Vector2(door.barrier.centerx + 25, y)
+            if navigation.clear_segment(origin, target):
+                break
+        else:
+            raise AssertionError(room.name)
+        door.update(2, ())
+        assert door.blocked and len(door.frames) == 9
+        blocked = hall.solids + (door.barrier,)
+        advance(origin, pg.Vector2(50, 0), blocked)
+        assert origin.x < door.barrier.left and not can_see(origin, 0, target, blocked)
+        cone = pg.Surface((400, 400), pg.SRCALPHA)
+        app.vision.draw(cone, (200, 200), origin, 0, "patrol", blocked)
+        assert cone.get_at((200 + round(target.x - origin.x), 200)).a == 0
+        door.update(data.DOOR_OPEN_TIME / 2, (origin,))
+        assert door.blocked and 0 < door.progress < 1
+        door.update(data.DOOR_OPEN_TIME, (target,))
+        assert not door.blocked and can_see(origin, 0, target, hall.solids)
+        advance(origin, pg.Vector2(target.x - origin.x, 0), hall.solids)
+        assert origin.distance_to(target) < .001
+        door.update(5, (door.barrier.center,))
+        assert not door.blocked
+        door.update(data.DOOR_CLOSE_DELAY + data.DOOR_CLOSE_TIME / 2, ())
+        assert door.blocked and 0 < door.progress < 1
+        door.update(data.DOOR_OPEN_TIME, (origin,))
+        assert not door.blocked
+        door.update(2, ())
+        assert door.progress == 0
+
+    guard = hall.guard
+    guard.position.update(data.world_point((565, 471)))
+    target = pg.Vector2(data.PAGES["page_02"])
+    hall.player.position.update(data.SPAWN)
+    guard.state, guard.last_seen = "chase", target.copy()
+    archive = hall.doors[1]
+    for _ in range(170):
+        hall.update(1 / 60, Keys())
+        assert navigation.clear(guard.position)
+        if guard.position.distance_to(target) < 2:
+            break
+    assert guard.position.distance_to(target) < 2 and archive.progress > 0
+
+    hall.paused = True
+    progress = archive.progress
+    hall.update(2, Keys())
+    assert archive.progress == progress
+    hall.paused = False
+    assert all(door.blocked for door in Hall(app).doors)
+
+    # Each of these approaches is blocked by a solid wall or piece of furniture.
+    for start, vector, limit in (((766, 804), (0, 1300), 90),
+                                  ((316, 880), (-data.RUN_SPEED, 0), 42),
+                                  ((580, 653), (-120, 120), 145)):
+        position = pg.Vector2(data.world_point(start))
+        initial = position.copy()
+        advance(position, pg.Vector2(vector), hall.solids)
+        assert navigation.clear(position) and position.distance_to(initial) < limit
+    assert not hall.debug_collision
+    hall.player.position.update(data.SPAWN)
+    logical = (480, 320)
+    for size, camera in (((960, 640), (0, 30)), ((1280, 540), (120, 180))):
+        app.window = pg.display.set_mode(size, pg.RESIZABLE)
+        hall.camera.update(camera)
+        viewport = app.viewport()
+        assert app.logical(viewport.center) == logical
+        hall.handle(pg.event.Event(pg.KEYDOWN, key=pg.K_F3), None)
+        hall.draw(app.canvas)
+        point = hall.project(body(hall.player.position).topleft)
+        assert app.canvas.get_at(point) == pg.Color("#3fbfff")
+        assert hall.debug_grid.get_at((640, 672)).g == 255
+        assert hall.debug_grid.get_at((24, 704)).r == 247
+        hall.handle(pg.event.Event(pg.KEYDOWN, key=pg.K_F3, repeat=True), None)
+        assert hall.debug_collision
+        hall.handle(pg.event.Event(pg.KEYDOWN, key=pg.K_F3), None)
+        assert not hall.debug_collision
+        assert navigation.connection(hall.player.position) in reachable
+    app.window = pg.display.set_mode((960, 640), pg.RESIZABLE)
+
+    hall.camera.update(0, 213)
+    hall.pages.update(data.PAGES)
+    hall.outcome = "victory"
+    desk_depth = data.world_point((0, 910))[1]
+    desk = [layer for layer in hall.foreground if layer[0] == desk_depth]
+    assert len(desk) == 1
+    for actor, other in ((hall.player, hall.guard), (hall.guard, hall.player)):
+        other.position.update(data.SPAWN)
+        for y, behind in ((846, True), (937, False)):
+            actor.position.update(data.world_point((230, y)))
+            assert navigation.clear(actor.position)
+            left, top, width, height = data.world_rect((124, 823, 271, 910))
+            region = pg.Rect(hall.project((left, top)), (width, height))
+            hall.foreground = []
+            hall.draw(app.canvas)
+            before = pg.image.tobytes(app.canvas.subsurface(region), "RGB")
+            hall.foreground = desk
+            hall.draw(app.canvas)
+            after = pg.image.tobytes(app.canvas.subsurface(region), "RGB")
+            assert (before != after) == behind, (actor, y)
+    print(f"PASS: {len(doors)} Senate Hall entrances, {len(reachable):,} connected footprint nodes, collision, pursuit, depth, and F3")
 
 
 def verify_hud(app, mouse):
@@ -192,6 +423,7 @@ def verify_sprint(app, key):
     app.show("gameplay")
     hall = app.scene
     hall.solids = ()
+    hall.doors.clear()
     hall.guard.position.update(-1000, -1000)
     hall.guard.timer = 30
     controls = hall.hud.controls
@@ -531,6 +763,8 @@ def verify(save):
     app = App(save)
     verify_vision(app)
     verify_document_art(app)
+    verify_patrol_route(app)
+    verify_level_layout(app)
 
     def key(value):
         app.handle(pg.event.Event(pg.KEYDOWN, key=value))
@@ -610,12 +844,12 @@ def verify(save):
     assert abs(before.distance_to(hall.player.position) - .04 * data.RUN_SPEED) < .001
     hall.update(.04, Keys((pg.K_UP,)))
     assert abs(hall.sprint.cooldown_remaining - .04) < .001
-    wall_test = pg.Vector2(550, 718)
+    wall_test = pg.Vector2(data.SPAWN)
     advance(wall_test, pg.Vector2(0, 300), hall.solids)
-    assert 740 < wall_test.y < 752
-    chair_test = pg.Vector2(491, 399)
+    assert abs(wall_test.y - data.world_point((0, 903))[1]) < 4
+    chair_test = pg.Vector2(data.world_point((650, 405)))
     advance(chair_test, pg.Vector2(-100, 0), hall.solids)
-    assert 465 < chair_test.x < 480
+    assert abs(chair_test.x - data.world_point((624, 0))[0] - 10) < 5
     for _ in range(180):
         hall.update(1/60, Keys())
     assert hall.guard.position.distance_to(data.GUARD_SPAWN) > 30
@@ -662,20 +896,19 @@ def verify(save):
 
     # Traverse actual collision geometry using movement keys and run speed.
     # The guard remains active throughout the route.
-    route = (
-        (477, 610), (484, 445), (475, 300), (454, 180), (398, 179),
-        (320, 184), (398, 179), (541, 179), (650, 180), (650, 333),
-        (644, 419), (643, 575), (480, 573), (480, 275), (565, 155),
-    )
-    for index, (x, y) in enumerate(route):
+    route = tuple(map(data.world_point, (
+        (901, 829), (1082, 829), (1082, 900), (1302, 902),
+        (1082, 900), (1082, 829), (767, 829), (767, 500),
+        (590, 480), (350, 480), (345, 535), (350, 480), (590, 480),
+        (643, 480), (643, 210), (318, 210), (318, 190), (318, 210), (978, 215), (1227, 218),
+        (980, 215), (768, 190), (767, 145),
+    )))
+    for x, y in route:
         for _ in range(500):
             delta = pg.Vector2(x, y) - hall.player.position
             if delta.length() < 5:
                 break
-            controls = Keys()
-            # Walk the first two legs to save the first burst for the guard.
-            if index >= 2:
-                controls.add(pg.K_LSHIFT)
+            controls = Keys((pg.K_LSHIFT,))
             if abs(delta.x) > 3:
                 controls.add(pg.K_d if delta.x > 0 else pg.K_a)
             if abs(delta.y) > 3:
@@ -709,7 +942,7 @@ def verify(save):
     restarted = App(save)
     assert restarted.completed
     pursuit = Hall(restarted)
-    pursuit.guard.position.update(321, 183)
+    pursuit.guard.position.update(data.PAGES["page_01"])
     pursuit.guard.state = "chase"
     pursuit.guard.last_seen = pursuit.guard.position.copy()
     pursuit.update(data.LOST_SIGHT_SECONDS - .01, Keys())
@@ -727,7 +960,7 @@ def verify(save):
     key(pg.K_s)
     hall = app.scene
     assert isinstance(hall, Hall)
-    hall.player.position.update(565, 156)
+    hall.player.position.update(data.EXIT)
     key(pg.K_ESCAPE)
     click(1)
     assert isinstance(app.scene, Hall) and app.scene is not hall

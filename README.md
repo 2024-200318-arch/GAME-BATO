@@ -53,6 +53,8 @@ You can run the game from another working directory by passing the path to `PROT
 
 Collect folders in any order. The TOP SECRET indicator fills as pages are collected. Press E once near the exit to start the escape animation at any document count. Sprint lasts up to four seconds, and cooldown matches the amount used. Green, yellow, and red vision cones indicate patrol, suspicion, and pursuit.
 
+Six side rooms connect to the main hall through automatic wooden doors. Approach from either side and the door opens. The north double doors are the exit. The captor walks along the dotted loop. Its active leg turns red while the other dots stay white. The captor can follow you through the entrances during a chase.
+
 The results screen scores Guard, Time, and Documents independently. Escaping earns the Guard point even after a chase. Finishing under 30 seconds of active gameplay earns the Time point, and collecting all four pages earns the Documents point. Pause and Bag freeze the active timer.
 
 | Result | When it appears | Progression |
@@ -78,7 +80,8 @@ Your local save in `PROTOTYPE/data/progress.json` tracks level completion, PERFE
 | Path | Purpose |
 | --- | --- |
 | `PROTOTYPE/main.py`, `progress.py` | Entry point, window, scene transitions, and save handling |
-| `PROTOTYPE/gameplay.py`, `level_data.py`, `vision.py`, `sprint.py` | Movement, collision, level setup, guard behavior, and sprint |
+| `PROTOTYPE/gameplay.py`, `level_data.py`, `navigation.py`, `hall_art.py` | Level simulation, room layout, collision and routing, and world rendering |
+| `PROTOTYPE/vision.py`, `sprint.py` | Captor vision, sprint, and cooldown |
 | `PROTOTYPE/assets.py` | Asset loading, sprite slicing, and animation timing |
 | `PROTOTYPE/hud.py`, `controls_hud.py`, `menus.py`, `results*.py` | Interface, overlays, and result displays |
 | `PROTOTYPE/MAIN CHARACTER/`, `CAPTORS/`, `ENVIRONMENT/`, `UI/` | Runtime PNG artwork |
@@ -91,6 +94,8 @@ See the [prototype reference](PROTOTYPE/README.md) for sprite sheets and asset m
 ## Test and contribute
 
 With the dependency installed, run `python PROTOTYPE/verify.py` from the repository root. It uses a temporary save and SDL's dummy display by default. Test display or input changes in a desktop window too.
+
+Press **F3** in gameplay to show collision geometry and the walkable and blocked navigation grid. See the [layout and debug controls](PROTOTYPE/README.md#senate-hall-layout).
 
 Start from current `main`, work on a feature branch, and open a pull request for a teammate to review. See the [contribution guide](CONTRIBUTING.md), [development plan](GAME_BATO_DEVELOPMENT_PLAN.md), and [assistant instructions](AGENTS.md).
 

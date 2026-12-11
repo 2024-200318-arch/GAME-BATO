@@ -27,6 +27,15 @@ Start → Level Select → Senate Hall story → Gameplay → Use the exit → E
 - [x] One E press near the exit starts the escape animation with any document count from 0/4 to 4/4. Results evaluate Guard, Time, and Documents independently. An escape with all three points earns PERFECT. Other escapes earn SUCCESS. Capture earns FAILED.
 - [x] Pause and Bag freeze gameplay. Retry resets player, guard, timer, sprint, and documents. Any escape clears Senate Hall and opens progression. The local save preserves PERFECT, the fastest successful escape, best score, and most pages collected.
 - [x] The automated suite exercises movement, collision, vision, sprint, pickup and camera alignment, pause, resize, all three results, save behavior, and a complete route under active patrol.
+- [x] Six Senate Hall rooms connect to the main hall. Verification walks into each room and sprints back to the exit using the shared feet collision. Both actors use feet-based depth ordering. F3 visualizes the layout.
+
+## Senate Hall collision and rendering
+
+The approved 1535 ? 1024 map is stored as `Senate_Hallway_Revised.png`. The playable derivative keeps the artwork at native resolution, reconstructs the door apertures, and clears the archive and equipment approaches. The source and previous revision remain available alongside it. The 960 ? 640 logical viewport follows the player inside the 1279 ? 853 world.
+
+Both actors share a 20 ? 12 world-pixel feet footprint. Navigation plans through automatic doors, and movement and sight share each live threshold blocker. Six mirrored animated door leaves use feet-based depth alongside the traced wall and furniture masks. The guards use the marked east and west lanes, connected north and south, for both patrol movement and colored dots.
+
+The four document IDs now lead to West Storage, Records Archive, Administrative Office, and Equipment Storage, in that order. E at the upper exit allows 0/4 through 4/4. Verified door timing, pursuit, access to all six rooms, a full four-document run, and all three results on Windows. See the [prototype reference](PROTOTYPE/README.md#senate-hall-layout) for the F3 legend.
 
 ## Partial and planned work
 
