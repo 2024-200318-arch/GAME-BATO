@@ -289,19 +289,23 @@ def verify_failed(app, save, key, mouse):
     ):
         app.show("gameplay")
         hall = app.scene
+        assert hall.caught_art is not None and len(hall.caught_smoke) == 3
         hall.pages.update(documents)
         hall.advance_clock(elapsed)
         hall.guard.position.update(hall.player.position)
         hall.update(0, Keys())
         capture = hall.result
+        assert hall.caught_active and hall.captor is hall.guard and 10 <= len(hall.smoke_puffs) <= 14
         assert capture.elapsed_seconds == elapsed / 1000
         assert capture.documents_collected == len(documents) and capture.player_was_caught
         hall.pages.clear()
         hall.advance_clock(999)
         hall.update(.1, Keys((pg.K_d,)))
         assert app.scene is hall and hall.player.position == pg.Vector2(data.SPAWN)
-        assert hall.result is capture and hall.elapsed == elapsed / 1000
+        assert hall.result is capture and hall.elapsed == elapsed / 1000 and abs(hall.caught_age - .1) < 1e-6
+        app.draw()
         hall.update(2, Keys())
+        assert not hall.smoke_puffs
         scene = app.scene
         assert scene.name == "failed" and scene.passed == passed and scene.index == 1
         assert tuple(scene.revealed(i) for i in range(3)) == (False, False, False)
@@ -331,6 +335,7 @@ def verify_failed(app, save, key, mouse):
         key(pg.K_RETURN)
         retry = app.scene
         assert isinstance(retry, Hall) and not retry.pages and retry.result is None
+        assert not retry.caught_active and retry.caught_age == 0.0 and not retry.smoke_puffs
         assert retry.elapsed == 0 and retry.sprint.state is SprintState.READY
         pg.time.wait(185)
     assert read_progress(save) == LevelProgress(best_score=2, highest_document_count=4)
@@ -772,6 +777,7 @@ def verify_level_2(app, key, mouse):
     mouse(pg.MOUSEBUTTONUP, retry_failed)
     restarted_lot = app.scene
     assert isinstance(restarted_lot, Hall) and restarted_lot.level_id == "parking_lot"
+    pg.time.wait(185)
     assert not restarted_lot.dog_caught_active and not restarted_lot.dog_smoke_puffs
     assert restarted_lot.dog.position == pg.Vector2(data.PARKING_DOG_SPAWN)
     assert restarted_lot.dog.state == "idle" and restarted_lot.dog.anim_state == "idle"
@@ -779,13 +785,43 @@ def verify_level_2(app, key, mouse):
     assert restarted_lot.dog.frame_index == 0 and restarted_lot.dog.anim_age == 0.0
     assert restarted_lot.dog.search_timer == 0.0 and not restarted_lot.dog.chase_path
 
-    # Explicit in-place reset_dog_state also clears active smoke particles and resets dog timers/animations.
-    restarted_lot.start_dog_caught_effect((450, 344))
+    # Explicit in-place reset_caught_state clears active smoke particles and resets player, patrol guard, and dog.
+    restarted_lot.start_caught_effect((450, 344))
+    restarted_lot.guard.position.update(900, 344)
+    restarted_lot.guard.state = "chase"
     restarted_lot.dog.state = "chase"
+    restarted_lot.dog.sync_animation(0.0)
     restarted_lot.dog.sync_animation(0.16)
-    restarted_lot.reset_dog_state()
-    assert not restarted_lot.dog_caught_active and not restarted_lot.dog_smoke_puffs
+    restarted_lot.reset_caught_state()
+    assert not restarted_lot.caught_active and restarted_lot.caught_age == 0.0 and not restarted_lot.smoke_puffs
+    assert restarted_lot.guard.position == pg.Vector2(data.PARKING_GUARD_SPAWN) and restarted_lot.guard.state == "idle"
     assert restarted_lot.dog.state == "idle" and restarted_lot.dog.anim_state == "idle" and restarted_lot.dog.frame_index == 0
+
+    # 7. Standard right-lane patrol guard in Level 2 also triggers the shared comic caught cloud + smoke burst -> FAILED.
+    restarted_lot.guard.state = "chase"
+    restarted_lot.guard.position.update(1070, 460)
+    restarted_lot.player.position.update(1072, 462)
+    restarted_lot.update(0.02, Keys())
+    assert restarted_lot.outcome == "caught" and restarted_lot.captor is restarted_lot.guard
+    assert not restarted_lot.captor.is_dog
+    assert restarted_lot.caught_active and 10 <= len(restarted_lot.smoke_puffs) <= 14
+    frozen_l2_player = restarted_lot.player.position.copy()
+    restarted_lot.update(0.24, Keys((pg.K_w, pg.K_LSHIFT)))
+    assert app.scene is restarted_lot and restarted_lot.player.position == frozen_l2_player
+    app.draw()
+    restarted_lot.update(data.CAUGHT_SECONDS, Keys())
+    assert not restarted_lot.smoke_puffs
+    guard_failed = app.scene
+    assert guard_failed.name == "failed" and guard_failed.result.level_id == "parking_lot"
+    guard_failed.update(guard_failed.finish)
+    retry_guard_failed = guard_failed.buttons[1][2].center
+    mouse(pg.MOUSEBUTTONDOWN, retry_guard_failed)
+    mouse(pg.MOUSEBUTTONUP, retry_guard_failed)
+    clean_lot = app.scene
+    assert isinstance(clean_lot, Hall) and clean_lot.level_id == "parking_lot"
+    assert not clean_lot.caught_active and not clean_lot.smoke_puffs
+    assert clean_lot.guard.position == pg.Vector2(data.PARKING_GUARD_SPAWN) and clean_lot.guard.state == "idle"
+    assert clean_lot.dog.position == pg.Vector2(data.PARKING_DOG_SPAWN) and clean_lot.dog.state == "idle"
     app.show("select")
     pg.time.wait(185)
 
@@ -814,8 +850,13 @@ def verify_ui_transparency(app):
     for idx, surf in enumerate(app.hud_art.controls.cooldown_keys):
         assert_clean_srcalpha(surf, f"controls.cooldown_Shift[{idx}]")
 
+    senate_lot = Hall(app, level_id="senate_hall")
+    assert_clean_srcalpha(senate_lot.caught_art[0], "senate.caught_effect")
+    for idx, puff in enumerate(senate_lot.caught_smoke):
+        assert_clean_srcalpha(puff, f"senate.smoke_template[{idx}]")
+
     dog_lot = Hall(app, level_id="parking_lot")
-    assert_clean_srcalpha(dog_lot.dog_caught_art[0], "dog.caught_effect")
+    assert_clean_srcalpha(dog_lot.caught_art[0], "parking.caught_effect")
     for idx, puff in enumerate(dog_lot.dog_smoke):
         assert_clean_srcalpha(puff, f"dog.smoke_template[{idx}]")
     for clip_name, dir_map in dog_lot.dog_anims.items():
@@ -977,12 +1018,15 @@ def verify(save):
         hall.update(1/60, Keys())
         if hall.outcome:
             break
-    assert hall.outcome == "caught" and hall.guard.state == "caught"
+    assert hall.outcome == "caught" and hall.guard.state == "caught" and hall.caught_active
+    assert 10 <= len(hall.smoke_puffs) <= 14
     assert hall.result is not None and hall.result.player_was_caught, "Capture must freeze the attempt statistics"
-    assert hall.player.age == 0
+    assert hall.player.age == 0 and hall.caught_age == 0
     hall.update(.1, Keys())
-    assert hall.player.age == .1
+    assert hall.player.age == .1 and abs(hall.caught_age - .1) < 1e-6
+    app.draw()
     hall.update(1.5, Keys())
+    assert not hall.smoke_puffs
     assert app.scene.name == "failed" and app.scene.result is hall.result
     key(pg.K_SPACE)
     app.handle(pg.event.Event(pg.KEYUP, key=pg.K_SPACE))
