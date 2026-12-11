@@ -10,9 +10,10 @@ import pygame as pg
 
 from assets import MAP, PARKING
 from gameplay import Guard, Hall, advance
-from level_result import LevelResult
+from level_result import LevelResult, ResultType
 import level_data as data
-from main import App, read_progress
+from main import App
+from progress import LevelProgress, read_progress
 from results import CELEBRATION_START
 from sprint import SprintState
 from vision import DIRECTIONS, can_see
@@ -275,10 +276,11 @@ def verify_sprint(app, key):
     app.scene = previous_scene
 
 
-def verify_incomplete(app, save, key, mouse):
+def verify_failed(app, save, key, mouse):
     previous = app.scene
     required = list(data.PAGES)
     for elapsed, documents, passed in (
+        (15_000, required[:2], (False, True, False)),
         (24_580, required, (False, True, True)),
         (45_000, required[:2], (False, False, False)),
     ):
@@ -298,7 +300,7 @@ def verify_incomplete(app, save, key, mouse):
         assert hall.result is capture and hall.elapsed == elapsed / 1000
         hall.update(2, Keys())
         scene = app.scene
-        assert scene.name == "incomplete" and scene.passed == passed and scene.index == 1
+        assert scene.name == "failed" and scene.passed == passed and scene.index == 1
         assert tuple(scene.revealed(i) for i in range(3)) == (False, False, False)
         scene.update(.74)
         assert scene.revealed(1) is passed[1] and not scene.revealed(2)
@@ -328,41 +330,95 @@ def verify_incomplete(app, save, key, mouse):
         assert isinstance(retry, Hall) and not retry.pages and retry.result is None
         assert retry.elapsed == 0 and retry.sprint.state is SprintState.READY
         pg.time.wait(185)
-
-    app.show("gameplay")
-    hall = app.scene
-    hall.advance_clock(24_321)
-    hall.pages.update([*required[:3], required[0]])
-    hall.player.position.update(data.EXIT)
-    key(pg.K_e)
-    assert "1 page remaining" in hall.message and hall.result is None
-    app.handle(pg.event.Event(pg.KEYDOWN, key=pg.K_e, repeat=True))
-    assert hall.result is None
-    key(pg.K_e)
-    scene = app.scene
-    assert scene.name == "incomplete" and scene.passed == (True, True, False)
-    assert scene.result.precise_time == "00:24.32" and scene.result.formatted_documents == "3/4"
-    key(pg.K_ESCAPE)
-    assert app.scene is scene and scene.ready
-    app.handle(pg.event.Event(pg.KEYUP, key=pg.K_ESCAPE))
-    key(pg.K_ESCAPE)
-    assert app.scene.name == "select"
-    assert not app.completed and not save.exists()
-    pg.time.wait(185)
-
-    invalid = LevelResult("senate_hall", float("nan"), None, (), None)
-    app.show_result(invalid)
-    assert app.scene.name == "incomplete" and app.scene.passed == (False, False, False)
-    assert invalid.precise_time == invalid.formatted_documents == "—"
-    app.scene.update(app.scene.finish)
-    app.draw()
-    assert not app.completed and not save.exists()
+    assert read_progress(save) == LevelProgress(best_score=2, highest_document_count=4)
+    assert not app.completed
     app.scene = previous
+
+
+def verify_successful_exits(app, save, key, mouse):
+    required = list(data.PAGES)
+    for count, elapsed, passed in (
+        (1, 5_190, (True, True, False)),
+        (0, 15_000, (True, True, False)),
+        (2, 40_000, (True, False, False)),
+        (3, 20_000, (True, True, False)),
+        (4, 35_000, (True, False, True)),
+    ):
+        app.show("gameplay")
+        hall = app.scene
+        key(pg.K_e)
+        assert hall.result is None  # The exit still has an interaction radius.
+        hall.advance_clock(elapsed)
+        hall.pages.update(required[:count])
+        hall.player.position.update(data.EXIT)
+        if count == 1:
+            hall.guard.state = "chase"
+        key(pg.K_e)
+        assert app.scene is hall and hall.outcome == "victory", (count, "one E must start the escape")
+        assert hall.player.clip == "victory" and hall.player.age == 0
+        app.handle(pg.event.Event(pg.KEYDOWN, key=pg.K_e, repeat=True))
+        half_clip = app.art.duration("victory") / 2
+        hall.guard.position.update(hall.player.position)
+        frozen_at = hall.player.position.copy()
+        hall.update(half_clip, Keys((pg.K_d,)))
+        assert app.scene is hall and hall.player.age == half_clip
+        assert hall.elapsed == elapsed / 1000 and hall.pages == set(required[:count])
+        assert hall.player.position == hall.guard.position == frozen_at
+        hall.update(half_clip, Keys())
+        scene = app.scene
+        assert scene.name == "success" and scene.passed == passed
+        assert scene.result.formatted_documents == f"{count}/4" and scene.next_enabled
+        assert scene.result.qualification_score == sum(passed) and scene.art.caught_character is None
+        assert not scene.revealed(2)
+        key(pg.K_ESCAPE)
+        assert app.scene is scene and scene.ready
+        assert scene.revealed(2) == (count == 4)
+        app.handle(pg.event.Event(pg.KEYUP, key=pg.K_ESCAPE))
+        if count == 3:
+            key(pg.K_LEFT)
+            key(pg.K_RETURN)
+            retry = app.scene
+            assert isinstance(retry, Hall) and retry.player.position == pg.Vector2(data.SPAWN)
+            assert not retry.pages and retry.result is None and retry.elapsed == 0
+        else:
+            if count == 1:
+                assert scene.result.precise_time == "00:05.19" and scene.result.qualification_score == 2
+                key(pg.K_RETURN)
+                assert scene.feedback_until > scene.elapsed and app.scene is scene
+                next_point = scene.buttons[2][2].center
+                scene.feedback_until = 0
+                mouse(pg.MOUSEBUTTONDOWN, next_point)
+                mouse(pg.MOUSEBUTTONUP, next_point)
+                assert scene.feedback_until > scene.elapsed
+            key(pg.K_ESCAPE)
+            assert app.scene.name == "select"
+        assert app.completed and read_progress(save).completed
+        pg.time.wait(185)
+        if count == 1:
+            mouse(pg.MOUSEBUTTONDOWN, app.scene.buttons[1][2].center)
+            assert app.scene.feedback == "Coming Soon."
+    assert read_progress(save) == LevelProgress(True, False, 2, 5.19, 4)
+
+
+def verify_qualifications():
+    required = tuple(data.PAGES)
+    for captured in (True, False):
+        for elapsed in (15, 30):
+            for count in range(len(required) + 1):
+                result = LevelResult("senate_hall", elapsed, required[:count], required, captured)
+                passed = (not captured, elapsed < 30, count == 4)
+                assert result.qualifications == passed and result.qualification_score == sum(passed)
+                assert result.escaped == (not captured)
+                expected = ResultType.FAILED if captured else ResultType.PERFECT if all(passed) else ResultType.SUCCESS
+                assert result.result_type is expected
+    invalid = LevelResult("senate_hall", float("nan"), None, (), None)
+    assert invalid.result_type is None and invalid.qualification_score == 0
+    assert invalid.precise_time == invalid.formatted_documents == "—"
 
 
 def verify_results(app, save, result, key, mouse):
     scene = app.scene
-    assert scene.name == "complete" and scene.result is result and scene.perfect
+    assert scene.name == "perfect" and scene.result is result and scene.perfect
     assert scene.index == 2 and not scene.ready
     assert tuple(scene.revealed(i) for i in range(3)) == (False, False, False)
     menu_point = scene.buttons[0][2].center
@@ -404,17 +460,19 @@ def verify_results(app, save, result, key, mouse):
     assert retry.player.position == pg.Vector2(data.SPAWN)
     assert retry.guard.position == pg.Vector2(data.GUARD_SPAWN) and retry.guard.state == "idle"
     assert not retry.pages and retry.sprint.state == SprintState.READY and retry.sprint.fill == 1
-    assert not retry.message and retry.camera == retry.camera_target() and read_progress(save)
+    assert not retry.message and retry.camera == retry.camera_target() and read_progress(save).perfect
     pg.time.wait(185)
 
-    # The threshold sends a full-document escape to Incomplete and preserves prior progress.
+    # A slow escape still succeeds and preserves every best record from the prior PERFECT run.
     first_write = save.stat().st_mtime_ns
     retry.advance_clock(30_000)
     retry.pages.update(data.PAGES)
     retry.player.position.update(data.EXIT)
     key(pg.K_e)
+    assert app.scene is retry and retry.player.clip == "victory"
+    retry.update(app.art.duration("victory"), Keys())
     slow = app.scene
-    assert slow.name == "incomplete" and not slow.perfect and not slow.next_enabled
+    assert slow.name == "success" and not slow.perfect and slow.next_enabled
     assert slow.result.precise_time == "00:30.00" and slow.passed == (True, False, True)
     mouse(pg.MOUSEBUTTONDOWN, (480, 46))
     mouse(pg.MOUSEBUTTONUP, (480, 46))
@@ -423,7 +481,7 @@ def verify_results(app, save, result, key, mouse):
     assert app.scene.name == "select"
     key(pg.K_RETURN)
     assert app.scene.name == "select"  # Swallow a queued confirm after leaving results.
-    assert save.stat().st_mtime_ns == first_write and read_progress(save)
+    assert save.stat().st_mtime_ns == first_write and read_progress(save).perfect
     pg.time.wait(185)
 
     required = frozenset(data.PAGES)
@@ -442,7 +500,7 @@ def verify_results(app, save, result, key, mouse):
 
     normal_path = app.save_path
     app.save_path = save / "progress.json"  # The existing save is a file, so this write must fail.
-    app.completed = False
+    app.progress = app.saved_progress = LevelProgress()
     app.show("gameplay")
     unsaved = app.scene
     unsaved.pages.update(data.PAGES)
@@ -453,18 +511,23 @@ def verify_results(app, save, result, key, mouse):
     assert any("Could not save progress" in str(item.message) for item in logged)
     unsaved.update(2, Keys())
     disabled = app.scene
-    assert disabled.name == "complete" and not disabled.next_enabled
+    assert disabled.name == "perfect" and disabled.next_enabled
+    assert app.progress.perfect and not app.saved_progress.completed
     disabled.update(disabled.finish)
     point = disabled.buttons[2][2].center
     mouse(pg.MOUSEBUTTONDOWN, point)
     mouse(pg.MOUSEBUTTONUP, point)
-    assert app.scene is disabled and not disabled.feedback_until
+    assert app.scene is disabled and disabled.feedback_until > disabled.elapsed
     app.save_path = normal_path
-    app.completed = read_progress(normal_path)
+    app.progress = app.saved_progress = read_progress(normal_path)
     app.show("select")
 
 
 def verify(save):
+    verify_qualifications()
+    legacy = save.with_name("legacy.json")
+    legacy.write_text('{"senate_hall_completed": true, "parking_lot": "coming_soon"}', encoding="utf-8")
+    assert read_progress(legacy) == LevelProgress(completed=True, perfect=True, best_score=3, highest_document_count=4)
     app = App(save)
     verify_vision(app)
     verify_document_art(app)
@@ -486,7 +549,7 @@ def verify(save):
 
     verify_hud(app, mouse)
     verify_sprint(app, key)
-    verify_incomplete(app, save, key, mouse)
+    verify_failed(app, save, key, mouse)
     assert app.scene.name == "landing" and not app.completed
     assert all(app.art.load(name) for name in (MAP, PARKING))
     assert all(len(poses) > 0 for clip in app.art.clips.values() for poses in clip.values())
@@ -585,7 +648,7 @@ def verify(save):
     hall.update(.1, Keys())
     assert hall.player.age == .1
     hall.update(1.5, Keys())
-    assert app.scene.name == "incomplete" and app.scene.result is hall.result
+    assert app.scene.name == "failed" and app.scene.result is hall.result
     key(pg.K_SPACE)
     app.handle(pg.event.Event(pg.KEYUP, key=pg.K_SPACE))
     key(pg.K_RETURN)
@@ -634,7 +697,7 @@ def verify(save):
     hall.update(1.5, Keys())
     assert hall.sprint.fill == sprint_fill
     assert hall.hud.folder.displayed == 1
-    assert app.scene.name == "complete"
+    assert app.scene.name == "perfect"
     hall.pages.clear()
     hall.advance_clock(45_000)
     assert result.documents_collected == 4 and result.elapsed_seconds == hall.elapsed
@@ -642,7 +705,7 @@ def verify(save):
     assert app.completed and app.scene.name == "select"
     click(1)
     assert app.scene.feedback == "Coming Soon."
-    assert read_progress(save)
+    assert read_progress(save).perfect
     restarted = App(save)
     assert restarted.completed
     pursuit = Hall(restarted)
@@ -658,21 +721,22 @@ def verify(save):
     assert pursuit.guard.state in ("idle", "patrol") and pursuit.guard.position.x > 449
     for payload in ("oops", "[]", '{"senate_hall_completed":"false"}'):
         save.write_text(payload, encoding="utf-8")
-        assert not read_progress(save)
+        assert read_progress(save) == LevelProgress()
 
     click(0)
     key(pg.K_s)
     hall = app.scene
     assert isinstance(hall, Hall)
     hall.player.position.update(565, 156)
-    key(pg.K_e)
-    assert "4 pages remaining" in hall.message and not hall.outcome
     key(pg.K_ESCAPE)
     click(1)
     assert isinstance(app.scene, Hall) and app.scene is not hall
     assert app.scene.player.position == spawn and not app.scene.pages
     assert app.scene.hud.folder.displayed == 0
-    print("PASS: incomplete and perfect results, snapshot, timer, stamps, navigation, save, HUD, sprint, and vision")
+    rating_save = save.with_name("ratings.json")
+    app = App(rating_save)
+    verify_successful_exits(app, rating_save, key, mouse)
+    print("PASS: perfect, success and failed results, qualifications, best records, navigation, HUD, sprint, and vision")
 
 
 if __name__ == "__main__":

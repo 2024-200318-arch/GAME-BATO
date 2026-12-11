@@ -4,6 +4,7 @@ import math
 import pygame as pg
 
 from assets import GAME_TITLE, fitted
+from level_result import ResultType
 
 ART_DIR = "UI/RESULTS"
 REFERENCE = f"{ART_DIR}/SUCCESS SCREEN.png"
@@ -121,16 +122,16 @@ def background(reference, size):
     return canvas
 
 
-def rays_art(size, incomplete):
+def rays_art(size, captured):
     rays = pg.Surface(size, pg.SRCALPHA)
     origin = pg.Vector2(CENTER_X, 221)
+    tint = (246, 45, 68) if captured else (251, 186, 67)
     for i, angle in enumerate(range(-163, -12, 14)):
         outer = origin + pg.Vector2(700, 0).rotate(angle)
         edge = origin + pg.Vector2(700, 0).rotate(angle + 5 + i % 3 * 2)
-        tint = (246, 45, 68) if incomplete else (251, 186, 67)
         pg.draw.polygon(rays, (*tint, 24 + i % 3 * 8), (origin, outer, edge))
-    tint = (231, 27, 56) if incomplete else (255, 194, 58)
-    place(rays, glow(210 if incomplete else 192, tint), (CENTER_X, 151))
+    tint = (231, 27, 56) if captured else (255, 194, 58)
+    place(rays, glow(210 if captured else 192, tint), (CENTER_X, 151))
     return rays
 
 
@@ -155,11 +156,11 @@ def panel_art():
     return panel
 
 
-def laurel_art(incomplete):
+def laurel_art(captured):
     image = pg.Surface((76, 111), pg.SRCALPHA)
     stem = [(67, 103), (47, 101), (28, 86), (17, 65), (15, 43), (22, 20)]
     outline, branch, leaf_color, highlight = (("#461321", "#c94855", "#f46567", "#ffc0b1")
-                                              if incomplete else
+                                              if captured else
                                               ("#4c2a0e", "#f1b842", "#ffc94e", "#fff0a4"))
     pg.draw.lines(image, outline, False, stem, 7)
     pg.draw.lines(image, branch, False, stem, 3)
@@ -224,30 +225,34 @@ def scaled_art(art, filename, size, fallback=None):
 
 
 class ResultsArt:
-    def __init__(self, art, size, *, incomplete):
-        reference = art.load(FAILURE_REFERENCE if incomplete else REFERENCE)
+    def __init__(self, art, size, *, captured):
+        reference = art.load(FAILURE_REFERENCE if captured else REFERENCE)
         self.background = background(reference, size)
         self.logo = logo_art(reference)
         self.panel = panel_art()
-        self.rays = rays_art(size, incomplete)
-        self.banner = pg.Surface((565, 49), pg.SRCALPHA)
-        plate(self.banner, self.banner.get_rect(), "#a76019", 21)
-        plate(self.banner, self.banner.get_rect().inflate(-4, -4), "#ffe39c", 19)
-        plate(self.banner, self.banner.get_rect().inflate(-10, -10), "#55101c" if incomplete else "#0a3032", 16)
-        heading = "MISSION FAILED" if incomplete else "SENATE HALL CLEARED!"
-        place(self.banner, text(heading, 46, "#fff2c0", True), self.banner.get_rect().center)
-        self.clear_title = title_art("SENATE HALL CLEARED!", 62)
-        self.main_title = title_art("INCOMPLETE", 101, RED_TITLE) if incomplete else title_art("PERFECT", 125)
-        laurel = laurel_art(incomplete)
+        self.rays = rays_art(size, captured)
+        headings = ((ResultType.FAILED, "MISSION FAILED"),) if captured else (
+            (ResultType.PERFECT, "MISSION SUCCESSFUL"), (ResultType.SUCCESS, "MISSION COMPLETED"))
+        self.titles = {}
+        self.banners = {}
+        for kind, subtitle in headings:
+            self.titles[kind] = title_art(kind.name, 101 if captured else 125, RED_TITLE if captured else GOLD_TITLE)
+            banner = pg.Surface((565, 49), pg.SRCALPHA)
+            rect = banner.get_rect()
+            plate(banner, rect, "#a76019", 21)
+            plate(banner, rect.inflate(-4, -4), "#ffe39c", 19)
+            plate(banner, rect.inflate(-10, -10), "#55101c" if captured else "#0a3032", 16)
+            place(banner, text(subtitle, 46, "#fff2c0", True), rect.center)
+            self.banners[kind] = banner
+        self.clear_title = title_art("MISSION SUCCESSFUL", 62)
+        laurel = laurel_art(captured)
         self.laurels = laurel, pg.transform.flip(laurel, True, False)
         self.icons = []
         for i, filename in enumerate(ACHIEVEMENT_ICONS):
             color = scaled_art(art, f"{ART_DIR}/{filename}", (126, 113))
-            gray = pg.transform.grayscale(color)
-            if incomplete:
-                gray = scaled_art(art, f"{FAILURE_DIR}/{FAILURE_ICONS[i]}", (126, 113), gray)
+            gray = scaled_art(art, f"{FAILURE_DIR}/{FAILURE_ICONS[i]}", (126, 113), pg.transform.grayscale(color))
             self.icons.append((gray, color))
-        self.caught_character = scaled_art(art, FAILURE_CHARACTER, (251, 365)) if incomplete else None
+        self.caught_character = scaled_art(art, FAILURE_CHARACTER, (251, 365)) if captured else None
         self.buttons = [button_art(name) for name in BUTTON_LABELS]
         self.hover_buttons = []
         self.pressed_buttons = []
@@ -260,6 +265,6 @@ class ResultsArt:
         self.disabled_next.set_alpha(155)
         self.stamps = stamp_art()
         self.button_glow = glow(69, (255, 182, 54))
-        self.retry_glow = glow(84, (255, 60, 77)) if incomplete else self.button_glow
+        self.retry_glow = glow(84, (255, 60, 77)) if captured else self.button_glow
         self.achievement_glow = glow(87, (255, 210, 94))
         self.character_glow = glow(135, (255, 186, 63))

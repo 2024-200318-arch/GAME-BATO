@@ -1,9 +1,16 @@
 """Immutable qualification data recorded when an attempt ends."""
 from dataclasses import dataclass
 from decimal import Decimal
+from enum import Enum
 import math
 
 PERFECT_TIME_LIMIT = 30.0
+
+
+class ResultType(Enum):
+    PERFECT = "perfect"
+    SUCCESS = "success"
+    FAILED = "failed"
 
 
 def freeze_ids(ids):
@@ -38,8 +45,16 @@ class LevelResult:
         return len(self.required_document_ids or ())
 
     @property
-    def guard_task_completed(self):
+    def escaped(self):
         return self.player_was_caught is False
+
+    @property
+    def captured(self):
+        return self.player_was_caught is True
+
+    @property
+    def guard_task_completed(self):
+        return self.escaped
 
     @property
     def time_task_completed(self):
@@ -51,8 +66,24 @@ class LevelResult:
                 and self.documents_collected == self.documents_required)
 
     @property
+    def qualifications(self):
+        return self.guard_task_completed, self.time_task_completed, self.document_task_completed
+
+    @property
+    def qualification_score(self):
+        return sum(self.qualifications)
+
+    @property
     def perfect_result(self):
-        return self.guard_task_completed and self.time_task_completed and self.document_task_completed
+        return all(self.qualifications)
+
+    @property
+    def result_type(self):
+        if self.escaped:
+            return ResultType.PERFECT if self.perfect_result else ResultType.SUCCESS
+        if self.captured:
+            return ResultType.FAILED
+        return None
 
     @property
     def formatted_time(self):
