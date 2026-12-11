@@ -14,7 +14,7 @@ import pygame as pg
 from assets import MAP, PARKING, PLAYABLE_MAP, REVISED_MAP
 from audio import (AudioManager, CHASE_MUSIC_GAIN, CHASE_TRACK, CUE_VOLUMES, GAMEPLAY_MUSIC_GAIN,
                    GAMEPLAY_TRACK, LEVEL_START, MENU_MUSIC_GAIN, MENU_TRACK, MIX_PEAK_CEILING,
-                   MUSIC_DUCK, MUSIC_FADE_SECONDS, MUSIC_RESTORE_SECONDS, MusicState)
+                   MUSIC_DUCK, MUSIC_FADE_SECONDS, MUSIC_RESTORE_SECONDS, MusicState, RED_ALERT)
 from gameplay import (DOG_CLOCKWISE_8, PATROL_RED, PATROL_WHITE, Guard, Hall,
                       heading_to_direction_8, vector_to_direction_8)
 from hearing import transmission
@@ -61,10 +61,12 @@ def verify_audio_events(app):
     captor = audio.channels["captor"]
     assert captor.get_sound() == audio.clips["captor_suspicious"][0]
     audio.captor_transition("suspicious", "chase")
-    assert captor.get_sound() == audio.clips["captor_alert"][0]
-    captor.stop()
+    red_alert = audio.channels["red_alert"]
+    assert red_alert.get_sound() == audio.clips[RED_ALERT][0]
+    red_alert.stop()
     audio.captor_transition("chase", "chase")
-    assert not captor.get_busy()
+    assert not red_alert.get_busy()
+    captor.stop()
     audio.captor_transition("chase", "return")
     assert captor.get_sound() == audio.clips["captor_lost_player"][0]
     audio.stop()
@@ -247,7 +249,7 @@ def verify_shared_music(app):
         step = audio.channels["step"]
         step.stop()
         audio.update_footsteps(0, .23)
-        alert = audio.play("captor_alert")
+        alert = audio.play(RED_ALERT)
         assert 0 < alert.get_volume() < 1
         assert step.get_volume() == 1
         assert (audio.clip_output_peaks[alert.get_sound()] * alert.get_volume()
@@ -301,6 +303,66 @@ def verify_shared_music(app):
         settle()
         assert audio.music_track == MENU_TRACK and load.call_count == 4
     print("PASS: music transitions, movement and alert ducking, mix headroom, pause, and results")
+
+
+def verify_immediate_red_alert(app):
+    audio = app.audio
+    alert = audio.channels["red_alert"]
+    clip = audio.clips[RED_ALERT][0]
+    source = Path(__file__).resolve().parent / "AUDIO" / "SFX" / "official" / f"{RED_ALERT}.wav"
+    if source.is_file():
+        assert clip.get_raw() == pg.mixer.Sound(str(source)).get_raw()
+
+    app.show("gameplay")
+    with patch.object(audio, "play", wraps=audio.play) as play:
+        def requests():
+            return sum(call.args == (RED_ALERT,) for call in play.call_args_list)
+
+        audio.captor_transition("idle", "patrol")
+        assert not alert.get_busy()
+        audio.captor_transition("patrol", "chase")
+        assert alert.get_sound() is clip and requests() == 1
+        assert audio.music_state is MusicState.CHASE and audio.resume_music_state is MusicState.CHASE
+        audio.captor_transition("suspicious", "chase")  # Another captor in the same update.
+        assert requests() == 1 and not audio.red_alert_pending
+        audio.update(0)
+        audio.captor_transition("chase", "chase")
+        assert requests() == 1
+        audio.captor_transition("chase", "search")
+        audio.captor_transition("search", "chase")
+        assert requests() == 1 and audio.red_alert_pending
+        alert.stop()  # Advance past the first clip without delaying the suite.
+        audio.update(0)
+        assert requests() == 2 and alert.get_sound() is clip and not audio.red_alert_pending
+
+        app.show("gameplay")
+        hall = app.scene
+        hall.guard.position.update(640, 400)
+        hall.guard.vision_heading = 90
+        hall.player.position.update(640, 500)
+        hall.update(.01, Keys())
+        assert hall.guard.vision_state == "suspicious" and not alert.get_busy()
+        hall.update(data.SUSPICION_SECONDS, Keys())
+        assert hall.guard.vision_state == "chase" and audio.music_state is MusicState.CHASE
+        assert hall.result is None and alert.get_sound() is clip and requests() == 3
+        hall.player.position.update(hall.guard.position)
+        hall.update(0, Keys())
+        assert hall.outcome == "caught" and alert.get_sound() is clip and requests() == 3
+        hall.update(app.art.duration("caught") + .1, Keys())
+        assert app.scene.name == "failed" and alert.get_sound() is clip
+
+        app.show("gameplay")
+        hall = app.scene
+        hall.player.position.update(hall.guard.position)
+        hall.update(0, Keys())
+        assert hall.outcome == "caught" and alert.get_sound() is clip and requests() == 4
+        app.show("gameplay")
+        audio.toggle_mute()
+        audio.captor_transition("suspicious", "chase")
+        assert audio.music_state is MusicState.CHASE and not alert.get_busy()
+        audio.toggle_mute()
+    app.show("landing")
+    print("PASS: immediate red alert, per-update coalescing, reacquisition, capture, and mute")
 
 
 def verify_level_start(app):
@@ -1981,6 +2043,7 @@ def verify(save):
     app = App(save)
     verify_audio_events(App(save.parent / "audio-tests" / "progress.json"))
     verify_shared_music(app)
+    verify_immediate_red_alert(app)
     verify_level_start(app)
     verify_vision(app)
     verify_document_art(app)

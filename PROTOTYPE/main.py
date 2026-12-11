@@ -66,7 +66,7 @@ class App:
         self.start_level(self.level_factory)
 
     def pause(self, hall, name="pause"):
-        self.audio.stop(keep_click=True)
+        self.audio.stop(keep_click=True, keep_red_alert=True)
         self.audio.select_music(MusicState.PAUSED)
         hall.paused = True
         hall.hud.pressed = None

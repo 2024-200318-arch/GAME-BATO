@@ -1225,9 +1225,8 @@ class Hall:
             return
         self.result = LevelResult(self.level_id, self.elapsed, frozenset(self.pages),
                                   frozenset(self.documents), was_caught)
-        self.app.audio.stop()
         if was_caught:
-            self.app.audio.play_sequence("player_caught")
+            self.app.audio.captor_caught(red_detected=any(guard.state == "chase" for guard in self.guards))
             self.outcome = "caught"
             self.captor = captor or self.guard
             self.captor.state = "caught"
@@ -1238,6 +1237,7 @@ class Hall:
                 self.captor.animate("guard_caught", 0)
             self.start_capture_effect((self.player.position + self.captor.position) * 0.5)
         else:
+            self.app.audio.stop(keep_red_alert=True)
             self.app.audio.play_sequence("exit_open", distance=self.player.position.distance_to(self.config.exit))
             self.outcome = "victory"
             self.player.animate("victory", 0)
