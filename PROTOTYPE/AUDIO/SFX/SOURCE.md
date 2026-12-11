@@ -4,7 +4,7 @@ The project owner cleared the 18 previously generated ElevenLabs recordings, the
 
 | WAV filename | Category | Source | Event | Volume |
 | --- | --- | --- | --- | ---: |
-| `footstep_stealth.wav` | Player | ElevenLabs | Actual walking displacement | 65% |
+| `footstep_stealth.wav` | Player | ElevenLabs | Actual walking displacement | 85% |
 | `footstep_sprint.wav` | Player | ElevenLabs | Actual sprint displacement | 100% |
 | `sprint_exhausted.wav` | Player | ElevenLabs | Sprint stamina reaches zero | 30% |
 | `player_caught.wav` | Player | ElevenLabs | Captor contact ends the attempt | 80% |
@@ -26,7 +26,7 @@ The project owner cleared the 18 previously generated ElevenLabs recordings, the
 
 ## Installation and conversion
 
-Install the archive's `SFX/` folder under `PROTOTYPE/AUDIO/`. The 18 playable ElevenLabs effects live under `SFX/official/` and `level_start.wav` lives directly under `SFX/`. The earlier procedural bundle is distinct from the official effects and its files may be kept separately. The Senate Hall loop lives in `AUDIO/BGM/senate_sneak.ogg` and is from the GAME BA'TO Enhanced Audio pack.
+Install the archive's `SFX/` folder under `PROTOTYPE/AUDIO/`. The 18 playable ElevenLabs effects live under `SFX/official/` and `level_start.wav` lives directly under `SFX/`. The earlier procedural bundle is distinct from the official effects and its files may be kept separately. See the [music manifest](../BGM/SOURCE.md) for the active tracks and their sources.
 
 Convert authorized MP3 sources with `python -m pip install imageio-ffmpeg`, then resolve the program with `imageio_ffmpeg.get_ffmpeg_exe()`. Pass it `-nostdin -v error -xerror -i <input.mp3> -map 0:a:0 -c:a pcm_s16le -ar 44100 <output.wav>`. The WAVs preserve the original stereo layout and full recordings. Check their frame counts, encoding, and Pygame mixer loading. FFmpeg is only used to prepare the assets.
 
@@ -34,9 +34,9 @@ Convert authorized MP3 sources with `python -m pip install imageio-ffmpeg`, then
 
 `PROTOTYPE/audio.py` caches WAVs at launch. It slices the walk and sprint recordings at measured quiet boundaries into in-memory samples. A single movement channel advances every 0.55 seconds of walking or 0.23 seconds of sprinting and stops when actual movement ends or changes mode. Captor hearing independently uses the existing 0.20-second sprint noise cadence and the same wall and door attenuation. Environmental playback drops with distance from the player.
 
-The original footstep WAVs are backed up in `SFX/originals/`. The gameplay copies in `SFX/official/` use 12 dB of linear gain for walking and 17 dB for sprinting, applied with the bundled FFmpeg `volume` filter. Their peaks are −7.2 and −4.2 dBFS respectively. The conversion preserves timing and dynamics. The gameplay music default is 25%, and the mix continues to use each player's saved settings.
+The original footstep WAVs are backed up in `SFX/originals/`. The gameplay copies in `SFX/official/` use 12 dB of linear gain for walking and 17 dB for sprinting, applied with the bundled FFmpeg `volume` filter. Their peaks are −7.2 and −4.2 dBFS respectively. The conversion preserves timing and dynamics. The movement channel keeps priority when the mixer needs extra headroom.
 
-`App.start_level()` is the common entry point for new attempts. Call it with the level factory. A scene may provide a `music_track` relative to `AUDIO/BGM/`. The mission cue ducks the current music to 35% of its configured level and restores it over roughly 0.35 seconds. Pause and inventory stop gameplay effects. A new attempt also clears any queued outcome audio. Capture, exit, result, and unlock cues use one sequence channel.
+`App.start_level()` is the common entry point for new attempts. Call it with the level factory. The mission cue ducks the music during playback, and pause and inventory stop movement effects. A new attempt clears any queued outcome audio. Capture, exit, result, and unlock cues use one sequence channel. Result and unlock audio wait for background music to fade out.
 
 Register a shared cue in `CUE_VOLUMES`, install its WAV under `SFX/official/`, and invoke the manager when the corresponding event occurs. Future missions can reuse `Hall`'s camera and drawing hooks or publish the same events with their own scene. Pass actual movement time to `update_footsteps`, use `captor_transition` on each guard update, and supply the level's required document mapping. Door movement returns its cue only when the motion changes. Extend the existing progression model when more levels become playable.
 

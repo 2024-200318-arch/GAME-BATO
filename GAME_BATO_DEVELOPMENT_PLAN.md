@@ -46,7 +46,7 @@ The four document IDs now lead to West Storage, Records Archive, Administrative 
 - [ ] Build and verify Parking Lot gameplay, then develop the three reserved levels.
 - [x] Play the shared mission-start cue and lower the Senate Hall music while it plays.
 - [x] Use the 19-cue shared audio library for mission, movement, interface, and result feedback. See the [audio manifest](PROTOTYPE/AUDIO/SFX/SOURCE.md).
-- [ ] Add music for other scenes and their transitions.
+- [x] Use shared menu, stealth, and chase themes with transitions for pause and results. See the [music manifest](PROTOTYPE/AUDIO/BGM/SOURCE.md).
 
 ## Team backlog
 
@@ -59,7 +59,6 @@ Use one issue per deliverable, search existing issues first, and put acceptance 
 | Medium | UI and assets | **Replace temporary title, level-map, and story layouts.** Integrate approved art and verify click hitboxes, keyboard navigation, and readability across supported sizes. |
 | Medium | Player and captor | **Review directional animation alignment.** Verify cardinal and diagonal fallbacks, world-depth sorting, frame anchors, and pause and retry transitions. |
 | Medium | Mission system | **Exercise edge cases for level objectives.** Verify duplicate pickups, failed replays, save fallback, and progression from the next level once it exists. Extend automated coverage for newly introduced behavior. |
-| Low | Audio | **Extend music to other scenes.** Use the shared mute control and preserve silent gameplay on devices without an audio output. |
 | Low | Project integration | **Plan Records Archive, Committee Wing, and Service Exit.** Define an approved map and objective for each before starting implementation. |
 
 ## Asset and release practice

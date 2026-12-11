@@ -1,5 +1,7 @@
 """Shared Pygame sound effects, music, and audio preferences."""
+from array import array
 from collections import defaultdict, deque
+from enum import Enum, auto
 import json
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -12,9 +14,15 @@ from hearing import FootstepCadence
 LEVEL_START = "level_start"
 MUSIC_DUCK = .35
 MUSIC_RESTORE_SECONDS = .35
+MUSIC_FADE_SECONDS = .22
+MUSIC_VOLUME_DEFAULT = .25
+MIX_PEAK_CEILING = 10 ** (-1 / 20)
+MENU_TRACK = "bgm_main_menu.ogg"
+GAMEPLAY_TRACK = "bgm_stealth_gameplay.ogg"
+CHASE_TRACK = "bgm_chase.ogg"
 AUDIBLE_DISTANCE = 460
 CUE_VOLUMES = {
-    "footstep_stealth": .65,
+    "footstep_stealth": .85,
     "footstep_sprint": 1.0,
     "sprint_exhausted": .30,
     "player_caught": .80,
@@ -42,6 +50,18 @@ STEP_CUTS = {
 }
 
 
+class MusicState(Enum):
+    MENU = auto()
+    GAMEPLAY = auto()
+    CHASE = auto()
+    PAUSED = auto()
+    RESULTS = auto()
+
+
+def approach(current, goal, delta):
+    return current + max(-delta, min(delta, goal - current))
+
+
 def split_steps(sound, cuts):
     rate, sample_size, channels = pg.mixer.get_init()
     frame_size = channels * abs(sample_size) // 8
@@ -57,13 +77,22 @@ class AudioManager:
         self.muted = False
         self.master_volume = 1.0
         self.sfx_volume = 1.0
-        self.music_volume = .25
+        self.music_volume = MUSIC_VOLUME_DEFAULT
         self.load_settings()
         self.music_directory = music_directory
         self.music_track = None
+        self.requested_track = None
+        self.music_state = MusicState.RESULTS
+        self.resume_music_state = MusicState.GAMEPLAY
+        self.gameplay_track = GAMEPLAY_TRACK
+        self.chase_track = CHASE_TRACK
+        self.music_profile_gain = 0.0
+        self.music_fade = 0.0
+        self.music_output_gain = 0.0
         self.music_gain = 1.0
         self.intro = None
         self.clips = {}
+        self.clip_output_peaks = {}
         self.next_variant = defaultdict(int)
         self.playing = {}
         self.queued = deque()
@@ -93,6 +122,9 @@ class AudioManager:
                 continue
             for clip in clips:
                 clip.set_volume(gain)
+                source_peak = (max(map(abs, array("h", clip.get_raw())), default=0) / 32768
+                               if pg.mixer.get_init()[1] == -16 else 1.0)
+                self.clip_output_peaks[clip] = source_peak * clip.get_volume()
             if clips:
                 self.clips[cue] = clips
 
@@ -177,8 +209,8 @@ class AudioManager:
             if channel is None:
                 return None
         else:
+            channel.set_volume(0)
             channel.play(sound, loops=0)
-        channel.set_volume(volume)
         self.next_variant[cue] = (index + 1) % len(clips)
         self.playing[cue] = channel, sound, attenuation
         if cue == "ui_hover":
@@ -186,7 +218,9 @@ class AudioManager:
         if cue == LEVEL_START:
             self.intro = channel, sound
             self.music_gain = MUSIC_DUCK
+        if self.music_track is not None:
             self.apply_music_volume()
+        self.mix_effects()
         return channel
 
     def update_footsteps(self, walking_time, sprint_time):
@@ -228,18 +262,60 @@ class AudioManager:
             self.queued.clear()
             return
         while self.queued and not channel.get_busy():
+            next_cue = self.queued[0][0]
+            if self.music_track is not None and (next_cue.startswith("result_") or next_cue == "level_unlocked"):
+                return
             cue, distance = self.queued.popleft()
             self.play(cue, group="sequence", distance=distance)
 
+    def select_music(self, state):
+        self.music_state = state
+        self.update_music(0)
+
+    def start_level_music(self, gameplay_track=None, chase_track=None):
+        self.gameplay_track = gameplay_track or GAMEPLAY_TRACK
+        self.chase_track = chase_track or CHASE_TRACK
+        self.resume_music_state = MusicState.GAMEPLAY
+        self.select_music(MusicState.GAMEPLAY)
+
+    def update_pursuit(self, captor_states):
+        if self.music_state in (MusicState.GAMEPLAY, MusicState.CHASE):
+            target = MusicState.CHASE if "chase" in captor_states else MusicState.GAMEPLAY
+            if target is not self.music_state:
+                self.resume_music_state = target
+                self.select_music(target)
+
+    def music_target(self):
+        state = self.music_state
+        if state is MusicState.MENU:
+            return MENU_TRACK, .35
+        if state is MusicState.RESULTS:
+            return None, 0.0
+        if state is MusicState.PAUSED:
+            if self.music_track in (self.gameplay_track, self.chase_track):
+                return self.music_track, .05
+            track = self.chase_track if self.resume_music_state is MusicState.CHASE else self.gameplay_track
+            return track, .05
+        if state is MusicState.CHASE:
+            return self.chase_track, .15
+        return self.gameplay_track, .10
+
     def apply_music_volume(self):
         if pg.mixer.get_init() is not None:
-            volume = 0 if self.muted else self.master_volume * self.music_volume * self.music_gain
-            pg.mixer.music.set_volume(volume)
+            profile = min(1.0, self.music_profile_gain * self.music_volume / MUSIC_VOLUME_DEFAULT)
+            volume = 0 if self.muted else self.master_volume * profile * self.music_gain * self.music_fade
+            available = max(0.0, MIX_PEAK_CEILING - self.step_peak())
+            self.music_output_gain = min(volume, available)
+            pg.mixer.music.set_volume(self.music_output_gain)
 
-    def play_music(self, track):
-        if pg.mixer.get_init() is None or track == self.music_track:
-            return
-        self.stop_music()
+    def load_music(self, track, target_gain):
+        if self.music_track is not None:
+            pg.mixer.music.stop()
+        self.music_track = None
+        self.requested_track = track
+        self.music_fade = 0.0
+        self.music_output_gain = 0.0
+        self.music_profile_gain = target_gain
         if track is None:
             return
         path = self.music_directory / track
@@ -253,23 +329,76 @@ class AudioManager:
             return
         self.music_track = track
 
-    def stop_music(self):
-        if self.music_track is not None and pg.mixer.get_init() is not None:
-            pg.mixer.music.stop()
-        self.music_track = None
+    def update_music(self, dt):
+        if pg.mixer.get_init() is None:
+            return
+        track, target_gain = self.music_target()
+        fade_step = dt / MUSIC_FADE_SECONDS
+        if track != self.requested_track:
+            self.music_fade = max(0.0, self.music_fade - fade_step)
+            if self.music_track is None or self.music_fade == 0:
+                self.load_music(track, target_gain)
+        elif self.music_track is not None:
+            self.music_fade = min(1.0, self.music_fade + fade_step)
+            self.music_profile_gain = approach(self.music_profile_gain, target_gain, .45 * dt)
+        if self.music_track is not None:
+            self.apply_music_volume()
+
+    def music_duck_target(self):
+        if self.muted or self.sfx_volume <= 0:
+            return 1.0
+        gain = MUSIC_DUCK if self.intro is not None else 1.0
+        if self.music_state not in (MusicState.GAMEPLAY, MusicState.CHASE):
+            return gain
+        if self.playing_clip(self.playing.get("captor_alert")):
+            gain = min(gain, .45)
+        if self.step_cue in self.clips:
+            if self.step_cue == "footstep_sprint":
+                gain = min(gain, .60 if self.music_state is MusicState.CHASE else .50)
+            elif self.step_cue == "footstep_stealth":
+                gain = min(gain, .70)
+        return gain
+
+    def step_peak(self):
+        volume = self.master_volume * self.sfx_volume
+        peak = 0.0
+        for cue in STEP_CUTS:
+            playback = self.playing.get(cue)
+            if self.playing_clip(playback):
+                _, clip, attenuation = playback
+                peak += self.clip_output_peaks[clip] * volume * attenuation
+        return peak
+
+    def mix_effects(self):
+        volume = self.master_volume * self.sfx_volume
+        shared = []
+        for cue, playback in self.playing.items():
+            if not self.playing_clip(playback):
+                continue
+            channel, clip, attenuation = playback
+            gain = volume * attenuation
+            if cue in STEP_CUTS:
+                channel.set_volume(gain)
+            else:
+                shared.append((channel, gain, self.clip_output_peaks[clip] * gain))
+        # Reserve headroom for the full-scale music bus and the current step.
+        available = max(0.0, MIX_PEAK_CEILING - self.music_output_gain - self.step_peak())
+        demand = sum(peak for _, _, peak in shared)
+        scale = available / demand if demand > available else 1.0
+        for channel, gain, _ in shared:
+            channel.set_volume(gain * scale)
 
     def update(self, dt):
         for cue, playback in tuple(self.playing.items()):
-            if self.playing_clip(playback):
-                playback[0].set_volume(self.master_volume * self.sfx_volume * playback[2])
-            else:
+            if not self.playing_clip(playback):
                 del self.playing[cue]
         if not self.playing_clip(self.intro):
             self.intro = None
-            restore = dt * (1 - MUSIC_DUCK) / MUSIC_RESTORE_SECONDS
-            self.music_gain = min(1.0, self.music_gain + restore)
-        if self.music_track is not None:
-            self.apply_music_volume()
+        target = self.music_duck_target()
+        seconds = .15 if target < self.music_gain else MUSIC_RESTORE_SECONDS
+        self.music_gain = approach(self.music_gain, target, dt * (1 - MUSIC_DUCK) / seconds)
+        self.update_music(dt)
+        self.mix_effects()
         self.update_sequence()
 
     def stop(self, *, keep_click=False):

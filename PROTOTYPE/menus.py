@@ -673,10 +673,7 @@ class Menu:
         if self.button_enabled(index):
             self.app.audio.play("ui_click")
         if action == "resume":
-            self.hall.paused = False
-            self.hall.hud.pressed = None
-            self.hall.hud.controls.reset()
-            self.app.scene = self.hall
+            self.app.resume(self.hall)
         elif action == "restart":
             self.app.restart_level()
         elif self.name == "select" and isinstance(action, int):

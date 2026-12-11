@@ -4,7 +4,7 @@ import os
 import pygame as pg
 
 from assets import Art, GAME_TITLE, ROOT
-from audio import AudioManager, LEVEL_START
+from audio import AudioManager, LEVEL_START, MusicState
 from gameplay import Hall, HEIGHT, WIDTH
 from hud import HUDArt
 from menus import Menu
@@ -40,10 +40,10 @@ class App:
             self.start_level()
             return
         self.audio.stop(keep_click=True)
-        self.audio.stop_music()
         self.active_level = None
         self.unlock_pending = False
         self.scene = Menu(self, name)
+        self.audio.select_music(MusicState.MENU)
 
     def start_level(self, factory=Hall):
         """Create a fresh mission through the common start, restart, and retry path."""
@@ -53,22 +53,33 @@ class App:
         self.level_factory = factory
         self.scene = self.active_level = level
         self.audio.play(LEVEL_START)
-        self.audio.play_music(getattr(level, "music_track", None))
+        self.audio.start_level_music(
+            getattr(level, "music_track", None), getattr(level, "chase_music_track", None)
+        )
 
     def restart_level(self):
         self.start_level(self.level_factory)
 
     def pause(self, hall, name="pause"):
         self.audio.stop(keep_click=True)
+        self.audio.select_music(MusicState.PAUSED)
         hall.paused = True
         hall.hud.pressed = None
         self.scene = Menu(self, name, hall)
+
+    def resume(self, hall):
+        hall.paused = False
+        hall.hud.pressed = None
+        hall.hud.controls.reset()
+        self.scene = hall
+        self.audio.select_music(self.audio.resume_music_state)
 
     @property
     def completed(self):
         return self.progress.completed
 
     def record_result(self, result):
+        self.audio.select_music(MusicState.RESULTS)
         was_unlocked = self.completed
         self.progress = self.progress.record(result)
         self.unlock_pending = self.unlock_pending or (self.completed and not was_unlocked)
@@ -80,6 +91,7 @@ class App:
             raise ValueError("A results screen needs an escape or capture.")
         if isinstance(self.scene, ResultsScene) and self.scene.result == result:
             return
+        self.audio.select_music(MusicState.RESULTS)
         captured = result.captured
         if captured not in self.results_art:
             self.results_art[captured] = ResultsArt(self.art, self.canvas.get_size(), captured=captured)

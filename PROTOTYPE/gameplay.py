@@ -277,7 +277,6 @@ class Guard(Actor):
 
 
 class Hall:
-    music_track = "senate_sneak.ogg"
     documents = data.PAGES
 
     def __init__(self, app, collected_ids=()):
@@ -444,6 +443,7 @@ class Hall:
         previous_state = self.guard.state
         self.guard.update(dt, self.player.position, self.solids, doors, noises=self.noises, walls=self.walls)
         self.app.audio.captor_transition(previous_state, self.guard.state)
+        self.app.audio.update_pursuit((self.guard.state,))
         player_rect = body(self.player.position)
         if player_rect.colliderect(body(self.guard.position)):
             self.finish_attempt(was_caught=True)

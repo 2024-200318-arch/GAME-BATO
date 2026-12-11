@@ -99,13 +99,15 @@ Press **M** to mute audio. Press **F3** in gameplay to inspect collision, naviga
 
 See the [audio manifest and setup](PROTOTYPE/AUDIO/SFX/SOURCE.md) for the shared mission, movement, interface, and result sounds.
 
+The [music manifest](PROTOTYPE/AUDIO/BGM/SOURCE.md) lists the menu, stealth, and chase themes and their mix settings.
+
 Start from current `main`, work on a feature branch, and open a pull request for a teammate to review. See the [contribution guide](CONTRIBUTING.md), [development plan](GAME_BATO_DEVELOPMENT_PLAN.md), and [assistant instructions](AGENTS.md).
 
 ## Limitations and troubleshooting
 
 - The title, level map, and comic use temporary layouts. Background warnings for the optional title, map, comic, and standalone door PNGs are expected.
 - Senate Hall is the playable level. The other level markers are placeholders.
-- The mission-start cue lowers the Senate Hall music while playing. Missing audio files leave the corresponding cues silent. Character animations use four sprite directions, including side poses for diagonal movement.
+- The mission-start cue and movement sounds lower gameplay music while active. Missing audio files leave the corresponding cues silent. Character animations use four sprite directions, including side poses for diagonal movement.
 - If Pygame cannot be imported, install from the pinned requirements using the same Python interpreter you use to launch the game. On Windows, invoking `.\.venv\Scripts\python.exe` directly also avoids PowerShell activation restrictions.
 - If menus work in tests but no window appears when playing, unset `SDL_VIDEODRIVER=dummy` for the interactive launch.
 
