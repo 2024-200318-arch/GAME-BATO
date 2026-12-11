@@ -5,7 +5,7 @@ import math
 
 import pygame as pg
 
-from assets import MAP, STORY, fitted
+from assets import fitted
 from gameplay import AMBER, CREAM, HEIGHT, INK, TEAL, WIDTH, label
 
 CANVAS = pg.Rect(0, 0, WIDTH, HEIGHT)
@@ -20,6 +20,7 @@ LEVEL_NODE_ICONS = "assets/level_select/node_icons.png"
 LEVEL_NODE_STAR = "assets/level_select/node_star.png"
 LEVEL_NODE_LOCK = "assets/level_select/node_lock.png"
 LEVEL_CRAWL_SHEET = "assets/level_select/character_crawl_sheet.png"
+STORY_PANELS = tuple(f"assets/story/level_1/panel_{index}.png" for index in range(1, 5))
 LETTERBOX_FILL = "#080d0e"
 SCARED_FRAME_COUNT = 4
 SCARED_FRAME_SECONDS = 0.10
@@ -27,6 +28,13 @@ CRAWL_FRAME_COUNT = 4
 CRAWL_FRAME_SECONDS = 0.09
 CRAWL_SPEED = 185.0
 LOCKED_SHAKE_SECONDS = 0.42
+STORY_SLIDE_SECONDS = 0.38
+STORY_FG_ANGLES = (-1.8, 1.6, -1.5, 1.7)
+STORY_STACK_SLOTS = (
+    ((238, 194), 2.1, 0.74, 214),
+    ((212, 178), -2.2, 0.70, 196),
+    ((188, 162), 1.7, 0.66, 178),
+)
 # Proportions measured from the 16:9 title layout reference (1024x576).
 PLAY_ART_BOX = (105 / 1024, 388 / 576, 418 / 1024, 140 / 576)
 PLAY_HIT_INSET = (0.0752, 0.0978, 0.8362, 0.8857)
@@ -385,22 +393,113 @@ def build_select_art(map_image, back_image, node_icons, star_fallback, lock_fall
     }
 
 
-@lru_cache(maxsize=24)
-def cover_image(image, width, height):
-    original_width, original_height = image.get_size()
-    scale = max(width / original_width, height / original_height)
-    size = (round(original_width * scale), round(original_height * scale))
-    return pg.transform.smoothscale(image, size)
+def make_polka_backdrop(size):
+    """Procedurally render the vibrant lime-green comic polka-dot background."""
+    width, height = size
+    hi_w, hi_h = width * 2, height * 2
+    hi = pg.Surface((hi_w, hi_h)).convert()
+    hi.fill((120, 170, 2))
+    cx, cy = hi_w // 2, hi_h // 2
+    max_radius = max(1, int(math.hypot(cx, cy)))
+    for radius in range(max_radius, 0, -24):
+        t = 1.0 - radius / max_radius
+        shade_color = (
+            round(116 + 22 * (t ** 1.3)),
+            round(166 + 24 * (t ** 1.3)),
+            round(2 + 4 * t),
+        )
+        pg.draw.circle(hi, shade_color, (cx, cy), radius)
+
+    pitch_x, pitch_y, dot_radius = 52, 46, 13
+    dots = pg.Surface((hi_w, hi_h), pg.SRCALPHA)
+    row = 0
+    for y in range(-pitch_y, hi_h + pitch_y, pitch_y):
+        offset = (pitch_x // 2) if (row % 2) else 0
+        for x in range(-pitch_x + offset, hi_w + pitch_x, pitch_x):
+            pg.draw.circle(dots, (154, 208, 12, 152), (x, y), dot_radius)
+        row += 1
+    hi.blit(dots, (0, 0))
+    return pg.transform.smoothscale(hi, size).convert()
 
 
-def cover(screen, image, rect):
-    if not image:
-        return
-    result = cover_image(image, rect.width, rect.height)
-    previous = screen.get_clip()
-    screen.set_clip(rect)
-    screen.blit(result, result.get_rect(center=rect.center))
-    screen.set_clip(previous)
+def make_polaroid_card(panel_image, inner_size):
+    """Wrap a 4:3 story panel in a crisp 2x polaroid border, dark ink outline, and drop shadow."""
+    inner_w, inner_h = inner_size
+    border = 13
+    outline = 3
+    shadow_pad = 16
+    card_w = inner_w + 2 * (border + outline)
+    card_h = inner_h + 2 * (border + outline)
+    total_w = card_w + shadow_pad
+    total_h = card_h + shadow_pad
+
+    hi = pg.Surface((total_w * 2, total_h * 2), pg.SRCALPHA)
+    for expand, alpha in ((10, 26), (6, 44), (2, 68)):
+        shadow_rect = pg.Rect(
+            (12 - expand) * 2,
+            (14 - expand) * 2,
+            (card_w + expand * 2) * 2,
+            (card_h + expand * 2) * 2,
+        )
+        pg.draw.rect(hi, (18, 30, 8, alpha), shadow_rect, border_radius=8)
+
+    frame_rect = pg.Rect(4, 4, card_w * 2, card_h * 2)
+    pg.draw.rect(hi, (16, 20, 16), frame_rect, border_radius=5)
+    white_rect = frame_rect.inflate(-outline * 4, -outline * 4)
+    pg.draw.rect(hi, (252, 252, 249), white_rect, border_radius=3)
+
+    art_rect = white_rect.inflate(-border * 4, -border * 4)
+    if panel_image is not None:
+        scaled = pg.transform.smoothscale(panel_image, art_rect.size)
+        hi.blit(scaled, art_rect)
+    else:
+        pg.draw.rect(hi, (26, 44, 46), art_rect)
+    pg.draw.rect(hi, (24, 28, 24), art_rect.inflate(2, 2), 2)
+    return hi
+
+
+def dim_card_surface(surface, rgb_factor):
+    if rgb_factor >= 255:
+        return surface
+    dimmed = surface.copy()
+    dimmed.fill((rgb_factor, rgb_factor, rgb_factor, 255), special_flags=pg.BLEND_RGBA_MULT)
+    return dimmed
+
+
+@lru_cache(maxsize=2)
+def build_story_art(panel_images, canvas_size):
+    canvas_rect = pg.Rect((0, 0), canvas_size)
+    picture = pg.Rect(0, 0, 1920, 1080).fit(canvas_rect)
+    picture.center = canvas_rect.center
+    backdrop = make_polka_backdrop(picture.size)
+
+    inner_h = max(120, round(picture.height * (388 / 540)))
+    inner_w = max(160, round(inner_h * 4 / 3))
+    cards_2x = tuple(make_polaroid_card(image, (inner_w, inner_h)) for image in panel_images)
+    foreground_cards = tuple(
+        pg.transform.rotozoom(card, STORY_FG_ANGLES[idx], 0.5).convert_alpha()
+        for idx, card in enumerate(cards_2x)
+    )
+    stacked_cards = []
+    for idx, card in enumerate(cards_2x):
+        per_depth = []
+        for (_, base_angle, scale, rgb_mult) in STORY_STACK_SLOTS:
+            angle = base_angle if (idx % 2 == 0) else -base_angle
+            rotated = pg.transform.rotozoom(card, angle, 0.5 * scale).convert_alpha()
+            per_depth.append(dim_card_surface(rotated, rgb_mult))
+        stacked_cards.append(tuple(per_depth))
+
+    skip_rect = pg.Rect(picture.right - 168, picture.bottom - 42, 148, 34)
+    back_rect = pg.Rect(picture.x + 20, picture.bottom - 42, 98, 34)
+    return {
+        "picture": picture,
+        "backdrop": backdrop,
+        "cards_2x": cards_2x,
+        "foreground_cards": foreground_cards,
+        "stacked_cards": tuple(stacked_cards),
+        "skip_rect": skip_rect,
+        "back_rect": back_rect,
+    }
 
 
 def shade(screen, opacity, rect=CANVAS):
@@ -421,6 +520,10 @@ class Menu:
         self.feedback_time = 0
         self.landing_art = None
         self.select_art = None
+        self.story_art = None
+        self.story_step = 0
+        self.story_slide = 0.0
+        self.story_focus = None
         self.current_node = 0
         self.char_s = 0.0
         self.crawling_to = None
@@ -457,14 +560,16 @@ class Menu:
             self.picture = self.select_art["picture"]
             self.char_s = self.select_art["spline"][2][self.current_node]
             self.art = None
+        elif name == "story":
+            self.story_art = build_story_art(
+                tuple(app.art.load(path) for path in STORY_PANELS),
+                CANVAS.size,
+            )
+            self.picture = self.story_art["picture"]
+            self.art = None
         else:
-            source = {"story": STORY}.get(name)
-            self.art = app.art.load(source) if source else None
+            self.art = None
             self.picture = None
-            if self.art:
-                self.picture = fitted(self.art, CANVAS if name != "story" else (0, 0, WIDTH - 56, 412))
-                self.picture.center = (WIDTH // 2, HEIGHT // 2 if name != "story" else 222)
-                self.art = pg.transform.smoothscale(self.art, self.picture.size)
         self.buttons = self.layout()
 
     @property
@@ -494,9 +599,10 @@ class Menu:
                 ("Back", "landing", back_rect.copy())
             ]
         if self.name == "story":
-            return [(title, key, pg.Rect(x, 577, width, 42)) for title, key, x, width in (
-                ("Start Level", "gameplay", 612, 146), ("Skip Story", "gameplay", 767, 153),
-                ("Back", "select", 40, 105))]
+            return [
+                ("Skip Story", "gameplay", self.story_art["skip_rect"].copy()),
+                ("Back", "select", self.story_art["back_rect"].copy()),
+            ]
         definitions = {
             "pause": [("Resume", "resume"), ("Restart Level", "gameplay"),
                       ("Level Select", "select"), ("Quit to Landing Page", "landing")],
@@ -618,6 +724,52 @@ class Menu:
             else:
                 self.index = self.current_node
 
+    def advance_story(self):
+        if self.story_slide < 1.0:
+            self.story_slide = 1.0
+            return
+        if self.story_step < len(STORY_PANELS) - 1:
+            self.story_step += 1
+            self.story_slide = 0.0
+        else:
+            self.app.show("gameplay")
+
+    def handle_story_key(self, key):
+        if key == pg.K_ESCAPE:
+            self.app.show("select")
+            return
+        if key == pg.K_s:
+            self.app.show("gameplay")
+            return
+        if key == pg.K_RIGHT:
+            self.story_focus = None
+            self.keyboard_focused = False
+            self.advance_story()
+            return
+        if key in CONFIRM:
+            if self.keyboard_focused and self.story_focus is not None:
+                self.activate(self.story_focus)
+            else:
+                self.advance_story()
+            return
+        if key in (pg.K_TAB, pg.K_LEFT, pg.K_UP, pg.K_DOWN):
+            self.keyboard_focused = True
+            if key == pg.K_TAB:
+                order = (None, 0, 1)
+                pos = order.index(self.story_focus) if self.story_focus in order else 0
+                step = -1 if pg.key.get_mods() & pg.KMOD_SHIFT else 1
+                self.story_focus = order[(pos + step) % len(order)]
+            elif key == pg.K_UP:
+                self.story_focus = None
+            elif key == pg.K_DOWN:
+                self.story_focus = 0 if self.story_focus is None else self.story_focus
+            elif key == pg.K_LEFT:
+                self.story_focus = 1 if self.story_focus != 1 else 0
+            if self.story_focus is not None:
+                self.index = self.story_focus
+            else:
+                self.keyboard_focused = False
+
     def handle(self, event, point):
         if self.hall is not None and self.hall.hud.handle_mouse(event, point, only=self.name):
             self.activate(0)
@@ -632,7 +784,10 @@ class Menu:
         if event.type == pg.MOUSEMOTION:
             hovered = self.hit_index(point)
             if hovered is not None:
-                if self.name != "select" or hovered == len(LEVELS) or self.is_level_unlocked(hovered):
+                if self.name == "story":
+                    self.index = hovered
+                    self.story_focus = None
+                elif self.name != "select" or hovered == len(LEVELS) or self.is_level_unlocked(hovered):
                     self.index = hovered
                 self.keyboard_focused = False
             self.hovered = hovered
@@ -641,6 +796,10 @@ class Menu:
             hit = self.hit_index(point)
             if hit is not None:
                 self.activate(hit)
+            elif self.name == "story":
+                self.story_focus = None
+                self.keyboard_focused = False
+                self.advance_story()
             return
         if event.type != pg.KEYDOWN:
             return
@@ -648,17 +807,16 @@ class Menu:
         if self.name == "select":
             self.handle_select_key(key)
             return
+        if self.name == "story":
+            self.handle_story_key(key)
+            return
         if key in CONFIRM:
             self.activate(self.index)
-        elif key == pg.K_s and self.name == "story":
-            self.app.show("gameplay")
         elif key == pg.K_ESCAPE:
             if self.name == "landing":
                 self.app.running = False
             elif self.hall is not None:
                 self.activate(0)
-            else:
-                self.app.show("select")
         elif key in (pg.K_UP, pg.K_DOWN, pg.K_LEFT, pg.K_RIGHT, pg.K_TAB):
             self.keyboard_focused = True
             if key == pg.K_TAB:
@@ -671,6 +829,10 @@ class Menu:
         self.feedback_time -= dt
         self.elapsed += dt
         self.button_phase += dt * (1.35 if self.play_button_active else 1.0)
+        if self.name == "story":
+            if self.story_slide < 1.0 and dt > 0.0:
+                self.story_slide = min(1.0, self.story_slide + dt / STORY_SLIDE_SECONDS)
+            return
         if self.name != "select":
             return
         for idx in range(len(self.node_shakes)):
@@ -709,12 +871,11 @@ class Menu:
         if self.name == "select":
             self.draw_levels(screen)
             return
-        screen.fill(INK)
-        if self.art:
-            screen.blit(self.art, self.picture)
         if self.name == "story":
             self.draw_story(screen)
-        elif self.hall is not None:
+            return
+        screen.fill(INK)
+        if self.hall is not None:
             self.hall.draw(screen)
             shade(screen, 160)
             if self.name == "bag":
@@ -860,27 +1021,127 @@ class Menu:
             screen.blit(toast_surf, toast)
             label(screen, self.feedback, toast.center, 25, AMBER, True)
 
+    @staticmethod
+    def story_slot_state(panel_index, depth):
+        if depth <= 0:
+            fg_x = 486 if panel_index == 0 else 544
+            return (fg_x, 246), STORY_FG_ANGLES[panel_index], 1.0, 255
+        slot_pos, base_angle, scale, rgb_mult = STORY_STACK_SLOTS[min(depth - 1, len(STORY_STACK_SLOTS) - 1)]
+        angle = base_angle if (panel_index % 2 == 0) else -base_angle
+        return slot_pos, angle, scale, rgb_mult
+
     def draw_story(self, screen):
-        if not self.art:
-            captions = ("The Senate Hall doors click shut.", "A captor begins searching the hall.",
-                        "From behind a column, he spots an exit.", "Four scattered pages stand between him and escape.")
-            for i, caption in enumerate(captions):
-                tile = pg.Rect(40 + i % 2 * 447, 28 + i // 2 * 199, 432, 187)
-                cover(screen, self.app.art.load(MAP), tile)
-                shade(screen, 125, tile)
-                poses = ("idle", "guard_alert", "walk", "victory")
-                art = self.app.art.actor(poses[i], "right", 0, 126)
-                screen.blit(art, art.get_rect(midbottom=(tile.centerx, tile.bottom - 29)))
-                pg.draw.rect(screen, TEAL, (tile.x, tile.bottom - 29, tile.width, 29))
-                pg.draw.rect(screen, "#a3764a", tile, 2)
-                label(screen, caption, (tile.x + 10, tile.bottom - 22), 20)
-            label(screen, "Temporary story panels", (41, 423), 17)
-        box = pg.Rect(40, 447, 880, 113)
-        pg.draw.rect(screen, TEAL, box, border_radius=12)
-        portrait = self.app.art.portrait
-        rect = fitted(portrait, (0, 0, 82, 85))
-        rect.center = (94, 502)
-        screen.blit(pg.transform.smoothscale(portrait, rect.size), rect)
-        label(screen, "LEVEL 1 — SENATE HALL", (151, 461), 30)
-        label(screen, "Recover the four missing document pages and escape before your pursuers catch you.", (151, 495), 22)
-        label(screen, "OBJECTIVE  Collect all 4 document pages, then reach the exit.", (151, 525), 23, AMBER)
+        screen.fill(LETTERBOX_FILL)
+        art = self.story_art
+        picture = art["picture"]
+        previous_clip = screen.get_clip()
+        screen.set_clip(picture)
+        screen.blit(art["backdrop"], picture)
+
+        t = self.story_slide
+        eased = 1.0 - (1.0 - t) ** 3
+        step = self.story_step
+
+        # Draw stacked previous panels from oldest to newest
+        for prev in range(step):
+            new_depth = step - prev
+            if t >= 1.0:
+                slot_pos, _, _, _ = self.story_slot_state(prev, new_depth)
+                depth_idx = min(new_depth - 1, len(STORY_STACK_SLOTS) - 1)
+                card_surf = art["stacked_cards"][prev][depth_idx]
+                center = (picture.x + slot_pos[0], picture.y + slot_pos[1])
+            else:
+                (x0, y0), a0, s0, m0 = self.story_slot_state(prev, new_depth - 1)
+                (x1, y1), a1, s1, m1 = self.story_slot_state(prev, new_depth)
+                cx = round(picture.x + x0 + (x1 - x0) * eased)
+                cy = round(picture.y + y0 + (y1 - y0) * eased)
+                angle = a0 + (a1 - a0) * eased
+                scale = s0 + (s1 - s0) * eased
+                rgb_mult = round(m0 + (m1 - m0) * eased)
+                rotated = pg.transform.rotozoom(art["cards_2x"][prev], angle, 0.5 * scale)
+                card_surf = dim_card_surface(rotated, rgb_mult)
+                center = (cx, cy)
+            screen.blit(card_surf, card_surf.get_rect(center=center))
+
+        # Draw active panel (sliding in smoothly from the right / bottom-right)
+        (end_x, end_y), end_angle, _, _ = self.story_slot_state(step, 0)
+        if t >= 1.0:
+            fg_surf = art["foreground_cards"][step]
+            fg_center = (picture.x + end_x, picture.y + end_y)
+        else:
+            start_x, start_y = end_x + 430, end_y + 175
+            start_angle = end_angle + (5.5 if end_angle >= 0 else -5.5)
+            cur_x = round(picture.x + start_x + (end_x - start_x) * eased)
+            cur_y = round(picture.y + start_y + (end_y - start_y) * eased)
+            cur_angle = start_angle + (end_angle - start_angle) * eased
+            fg_surf = pg.transform.rotozoom(art["cards_2x"][step], cur_angle, 0.5)
+            fg_center = (cur_x, cur_y)
+        screen.blit(fg_surf, fg_surf.get_rect(center=fg_center))
+        screen.set_clip(previous_clip)
+
+        # Unobtrusive bottom controls and progress prompt
+        final_panel_ready = step == len(STORY_PANELS) - 1 and t >= 1.0
+        on_final_panel = step == len(STORY_PANELS) - 1
+        font = pg.font.Font(None, 23)
+
+        # Bottom-left Back button (buttons[1])
+        back_rect = self.buttons[1][2]
+        back_active = self.hovered == 1 or (self.keyboard_focused and self.story_focus == 1)
+        back_pill = pg.Surface(back_rect.size, pg.SRCALPHA)
+        pg.draw.rect(
+            back_pill,
+            (255, 204, 74, 240) if back_active else (16, 26, 15, 212),
+            back_pill.get_rect(),
+            border_radius=17,
+        )
+        pg.draw.rect(
+            back_pill,
+            (24, 24, 14, 240) if back_active else (246, 240, 214, 195),
+            back_pill.get_rect(),
+            2,
+            border_radius=17,
+        )
+        screen.blit(back_pill, back_rect)
+        back_label = font.render("< Back", True, "#181d12" if back_active else "#fff4d2")
+        screen.blit(back_label, back_label.get_rect(center=back_rect.center))
+
+        # Bottom-center prompt
+        if on_final_panel:
+            prompt_str = "Start Level — Click or press Space (4/4)"
+        else:
+            prompt_str = f"Click or press Space to continue ({step + 1}/{len(STORY_PANELS)})"
+        prompt_text = font.render(prompt_str, True, "#fff6d6")
+        prompt_rect = pg.Rect(0, 0, prompt_text.get_width() + 28, 30)
+        prompt_rect.center = (picture.centerx, back_rect.centery)
+        prompt_pill = pg.Surface(prompt_rect.size, pg.SRCALPHA)
+        pg.draw.rect(prompt_pill, (16, 26, 15, 196), prompt_pill.get_rect(), border_radius=15)
+        pg.draw.rect(
+            prompt_pill,
+            (255, 214, 96, 210) if final_panel_ready else (246, 236, 188, 150),
+            prompt_pill.get_rect(),
+            1,
+            border_radius=15,
+        )
+        screen.blit(prompt_pill, prompt_rect)
+        screen.blit(prompt_text, prompt_text.get_rect(center=prompt_rect.center))
+
+        # Bottom-right Skip Story / Start Level button (buttons[0])
+        skip_rect = self.buttons[0][2]
+        skip_active = self.hovered == 0 or (self.keyboard_focused and self.story_focus == 0)
+        skip_pill = pg.Surface(skip_rect.size, pg.SRCALPHA)
+        if on_final_panel:
+            pulse = 0.5 + 0.5 * math.sin(self.elapsed * 5.0)
+            fill = (255, 218, 98, 250) if skip_active else (255, round(196 + 18 * pulse), 58, 244)
+            border_col = (24, 24, 12, 245)
+            text_col = "#161b10"
+            action_str = "Start Level  >"
+        else:
+            fill = (255, 204, 74, 240) if skip_active else (16, 26, 15, 212)
+            border_col = (24, 24, 14, 240) if skip_active else (246, 240, 214, 195)
+            text_col = "#181d12" if skip_active else "#fff4d2"
+            action_str = "Skip Story  >>"
+        pg.draw.rect(skip_pill, fill, skip_pill.get_rect(), border_radius=17)
+        pg.draw.rect(skip_pill, border_col, skip_pill.get_rect(), 2, border_radius=17)
+        screen.blit(skip_pill, skip_rect)
+        skip_label = font.render(action_str, True, text_col)
+        screen.blit(skip_label, skip_label.get_rect(center=skip_rect.center))
