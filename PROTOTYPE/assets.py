@@ -12,8 +12,10 @@ MAP = "ENVIRONMENT/SENATE HALLWAY/Cartoon Senate Hallway Game Map.png"
 REVISED_MAP = "ENVIRONMENT/SENATE HALLWAY/Senate_Hallway_Revised.png"
 PLAYABLE_MAP = "ENVIRONMENT/SENATE HALLWAY/Senate_Hallway_Playable.png"
 ROOM_DOORS = {
-    -1: "ENVIRONMENT/SENATE HALLWAY/Door_West.png",
-    1: "ENVIRONMENT/SENATE HALLWAY/Door_East.png",
+    -1: ("ENVIRONMENT/SENATE HALLWAY/Door_West_Closed.png",
+         "ENVIRONMENT/SENATE HALLWAY/Door_West.png"),
+    1: ("ENVIRONMENT/SENATE HALLWAY/Door_East_Closed.png",
+        "ENVIRONMENT/SENATE HALLWAY/Door_East.png"),
 }
 PARKING = "ENVIRONMENT/SENATE PARKING HALL/Senate Parking Garage Blueprint.png"
 START = "LANDING PAGE/START OF THE GAME.png"

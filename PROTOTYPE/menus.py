@@ -21,7 +21,12 @@ LEVEL_NODE_ICONS = "assets/level_select/node_icons.png"
 LEVEL_NODE_STAR = "assets/level_select/node_star.png"
 LEVEL_NODE_LOCK = "assets/level_select/node_lock.png"
 LEVEL_CRAWL_SHEET = "assets/level_select/character_crawl_sheet.png"
-STORY_PANELS = tuple(f"assets/story/level_1/panel_{index}.png" for index in range(1, 5))
+STORY_PANELS = {
+    "senate_hall": tuple(f"assets/story/level_1/panel_{index}.png" for index in range(1, 5)),
+    "parking_lot": tuple(f"assets/story/level_2/panel_{index}.png" for index in range(1, 7)),
+    "records_archive": tuple(f"assets/story/level_3/panel_{index}.png" for index in range(1, 9)),
+    "records_archive_outro": tuple(f"assets/story/level_3_outro/panel_{index}.png" for index in range(1, 7)),
+}
 LETTERBOX_FILL = "#080d0e"
 SCARED_FRAME_COUNT = 4
 SCARED_FRAME_SECONDS = 0.10
@@ -35,6 +40,8 @@ STORY_STACK_SLOTS = (
     ((238, 194), 2.1, 0.74, 214),
     ((212, 178), -2.2, 0.70, 196),
     ((188, 162), 1.7, 0.66, 178),
+    ((174, 151), -1.9, 0.62, 164),
+    ((165, 142), 1.8, 0.58, 152),
 )
 # Proportions measured from the 16:9 title layout reference (1024x576).
 PLAY_ART_BOX = (105 / 1024, 388 / 576, 418 / 1024, 140 / 576)
@@ -473,8 +480,12 @@ def dim_card_surface(surface, rgb_factor):
     return dimmed
 
 
-@lru_cache(maxsize=2)
-def build_story_art(panel_images, canvas_size):
+def story_panel_angle(index):
+    return STORY_FG_ANGLES[index % len(STORY_FG_ANGLES)]
+
+
+@lru_cache(maxsize=len(STORY_PANELS))
+def build_story_art(panel_images, canvas_size, *, stack_limit=len(STORY_STACK_SLOTS)):
     canvas_rect = pg.Rect((0, 0), canvas_size)
     picture = pg.Rect(0, 0, 1920, 1080).fit(canvas_rect)
     picture.center = canvas_rect.center
@@ -484,13 +495,14 @@ def build_story_art(panel_images, canvas_size):
     inner_w = max(160, round(inner_h * 4 / 3))
     cards_2x = tuple(make_polaroid_card(image, (inner_w, inner_h)) for image in panel_images)
     foreground_cards = tuple(
-        pg.transform.rotozoom(card, STORY_FG_ANGLES[idx], 0.5).convert_alpha()
+        pg.transform.rotozoom(card, story_panel_angle(idx), 0.5).convert_alpha()
         for idx, card in enumerate(cards_2x)
     )
+    stack_slots = STORY_STACK_SLOTS[:min(len(cards_2x) - 1, stack_limit)]
     stacked_cards = []
     for idx, card in enumerate(cards_2x):
         per_depth = []
-        for (_, base_angle, scale, rgb_mult) in STORY_STACK_SLOTS:
+        for (_, base_angle, scale, rgb_mult) in stack_slots:
             angle = base_angle if (idx % 2 == 0) else -base_angle
             rotated = pg.transform.rotozoom(card, angle, 0.5 * scale).convert_alpha()
             per_depth.append(dim_card_surface(rotated, rgb_mult))
@@ -504,6 +516,7 @@ def build_story_art(panel_images, canvas_size):
         "cards_2x": cards_2x,
         "foreground_cards": foreground_cards,
         "stacked_cards": tuple(stacked_cards),
+        "stack_slots": stack_slots,
         "skip_rect": skip_rect,
         "back_rect": back_rect,
     }
@@ -518,9 +531,10 @@ def shade(screen, opacity, rect=CANVAS):
 class Menu:
     def __init__(self, app, name, hall=None):
         self.app, self.name, self.hall = app, name, hall
+        self.is_story = name in ("story", "outro")
         self.index = 0
         self.hovered = None
-        self.keyboard_focused = False
+        self.keyboard_focused = name == "pause"
         self.elapsed = 0.0
         self.button_phase = 0.0
         self.feedback = ""
@@ -567,10 +581,14 @@ class Menu:
             self.picture = self.select_art["picture"]
             self.char_s = self.select_art["spline"][2][self.current_node]
             self.art = None
-        elif name == "story":
+        elif self.is_story:
+            self.story_level_id = app.current_level
+            self.story_destination = "select" if name == "outro" else "gameplay"
+            story_id = "records_archive_outro" if name == "outro" else self.story_level_id
             self.story_art = build_story_art(
-                tuple(app.art.load(path) for path in STORY_PANELS),
+                tuple(app.art.load(path) for path in STORY_PANELS[story_id]),
                 CANVAS.size,
+                stack_limit=4 if self.story_level_id == "records_archive" else len(STORY_STACK_SLOTS),
             )
             self.picture = self.story_art["picture"]
             self.art = None
@@ -588,7 +606,8 @@ class Menu:
         return self.crawling_to is not None and self.crawl_elapsed > 0.0
 
     def is_level_unlocked(self, level_index):
-        return level_index == 0 or (level_index == 1 and self.app.completed)
+        return (level_index == 0 or (level_index == 1 and self.app.completed)
+                or (level_index == 2 and self.app.progress.parking_completed))
 
     def artwork_rect(self, proportions):
         x, y, width, height = proportions
@@ -605,24 +624,20 @@ class Menu:
             return [(name, i, rect.copy()) for i, (name, rect) in enumerate(zip(LEVELS, node_rects))] + [
                 ("Back", "landing", back_rect.copy())
             ]
-        if self.name == "story":
+        if self.is_story:
             return [
-                ("Skip Story", "gameplay", self.story_art["skip_rect"].copy()),
+                ("Skip Story", self.story_destination, self.story_art["skip_rect"].copy()),
                 ("Back", "select", self.story_art["back_rect"].copy()),
             ]
-        definitions = {
-            "pause": [("Resume", "resume"), ("Restart Level", "restart"),
-                      ("Level Select", "select"), ("Quit to Landing Page", "landing")],
-            "bag": [("Close Bag", "resume")],
-        }
-        start_y = {"pause": 305, "bag": 464}.get(self.name, 382)
-        return [(title, key, pg.Rect(300, start_y + i * 53, 360, 44))
-                for i, (title, key) in enumerate(definitions[self.name])]
+        if self.name == "pause":
+            return self.app.hud_art.pause.buttons
+        return [("Close Bag", "resume", pg.Rect(300, 464, 360, 44))]
 
     def trigger_locked_feedback(self, level_index):
         if 0 <= level_index < len(self.node_shakes):
             self.node_shakes[level_index] = LOCKED_SHAKE_SECONDS
-        self.feedback = "Complete the previous level first."
+        self.feedback = (f"{LEVELS[level_index]}: Coming Soon" if level_index >= 3
+                         else "Complete the previous level first.")
         self.feedback_time = 2.8
 
     def start_crawl(self, target_node, *, open_on_arrival):
@@ -649,10 +664,11 @@ class Menu:
 
     def open_unlocked_level(self, level_index):
         if level_index == 0:
-            self.app.current_level = "senate_hall"
-            self.app.show("story")
+            self.app.show("story", "senate_hall")
         elif level_index == 1 and self.app.completed:
-            self.app.show("gameplay", "parking_lot")
+            self.app.show("story", "parking_lot")
+        elif level_index == 2 and self.app.progress.parking_completed:
+            self.app.show("story", "records_archive")
 
     def activate_select_node(self, level_index):
         if not self.is_level_unlocked(level_index):
@@ -678,14 +694,16 @@ class Menu:
             self.app.restart_level()
         elif self.name == "select" and isinstance(action, int):
             self.activate_select_node(action)
-        elif self.name == "story" and action == "gameplay":
-            self.app.show("gameplay", "senate_hall")
+        elif self.is_story and action == "gameplay":
+            if self.on_final_story_panel:
+                self.advance_story()
+            else:
+                self.app.show("gameplay", self.story_level_id)
         elif action == 0:
-            self.app.current_level = "senate_hall"
-            self.app.show("story")
+            self.open_unlocked_level(action)
         elif isinstance(action, int):
             if action == 1 and self.app.completed:
-                self.app.show("gameplay", "parking_lot")
+                self.open_unlocked_level(action)
             else:
                 self.feedback = "Complete the previous level first."
                 self.feedback_time = 2.8
@@ -699,6 +717,11 @@ class Menu:
     def hit_index(self, point):
         if point is None:
             return None
+        if self.name == "pause":
+            art = self.app.hud_art.pause
+            rect, _ = art.entrance(self.elapsed)
+            point = (art.rect.x + (point[0] - rect.x) * art.rect.width / rect.width,
+                     art.rect.y + (point[1] - rect.y) * art.rect.height / rect.height)
         for index, (_, _, rect) in enumerate(self.buttons):
             if rect.collidepoint(point):
                 return index
@@ -734,15 +757,27 @@ class Menu:
             else:
                 self.index = self.current_node
 
+    @property
+    def on_final_story_panel(self):
+        return self.story_step + 1 == len(self.story_art["foreground_cards"])
+
+    def story_prompt(self):
+        progress = f"({self.story_step + 1}/{len(self.story_art['foreground_cards'])})"
+        if self.on_final_story_panel:
+            if self.name == "outro":
+                return f"Back to Level Select — Click or press Space {progress}"
+            return f"Start Level — Click or press Space {progress}"
+        return f"Click or press Space to continue {progress}"
+
     def advance_story(self):
         if self.story_slide < 1.0:
             self.story_slide = 1.0
             return
-        if self.story_step < len(STORY_PANELS) - 1:
+        if not self.on_final_story_panel:
             self.story_step += 1
             self.story_slide = 0.0
         else:
-            self.app.show("gameplay", "senate_hall")
+            self.app.show(self.story_destination, self.story_level_id)
 
     def handle_story_key(self, key):
         if key == pg.K_ESCAPE:
@@ -800,7 +835,7 @@ class Menu:
             if hovered is not None:
                 if hovered != self.hovered and self.button_enabled(hovered):
                     self.app.audio.play("ui_hover")
-                if self.name == "story":
+                if self.is_story:
                     self.index = hovered
                     self.story_focus = None
                 elif self.name != "select" or hovered == len(LEVELS) or self.is_level_unlocked(hovered):
@@ -812,7 +847,7 @@ class Menu:
             hit = self.hit_index(point)
             if hit is not None:
                 self.activate(hit)
-            elif self.name == "story":
+            elif self.is_story:
                 self.story_focus = None
                 self.keyboard_focused = False
                 self.advance_story()
@@ -823,7 +858,7 @@ class Menu:
         if self.name == "select":
             self.handle_select_key(key)
             return
-        if self.name == "story":
+        if self.is_story:
             self.handle_story_key(key)
             return
         if key in CONFIRM:
@@ -833,19 +868,21 @@ class Menu:
                 self.app.running = False
             elif self.hall is not None:
                 self.activate(0)
-        elif key in (pg.K_UP, pg.K_DOWN, pg.K_LEFT, pg.K_RIGHT, pg.K_TAB):
+        elif (key in (pg.K_UP, pg.K_DOWN, pg.K_LEFT, pg.K_RIGHT, pg.K_TAB)
+              or self.name == "pause" and key in (pg.K_w, pg.K_s)):
             self.keyboard_focused = True
+            self.hovered = None
             if key == pg.K_TAB:
                 delta = -1 if pg.key.get_mods() & pg.KMOD_SHIFT else 1
             else:
-                delta = -1 if key in (pg.K_UP, pg.K_LEFT) else 1
+                delta = -1 if key in (pg.K_UP, pg.K_LEFT, pg.K_w) else 1
             self.index = (self.index + delta) % len(self.buttons)
 
     def update(self, dt):
         self.feedback_time -= dt
         self.elapsed += dt
         self.button_phase += dt * (1.35 if self.play_button_active else 1.0)
-        if self.name == "story":
+        if self.is_story:
             if self.story_slide < 1.0 and dt > 0.0:
                 self.story_slide = min(1.0, self.story_slide + dt / STORY_SLIDE_SECONDS)
             return
@@ -887,18 +924,20 @@ class Menu:
         if self.name == "select":
             self.draw_levels(screen)
             return
-        if self.name == "story":
+        if self.is_story:
             self.draw_story(screen)
             return
         screen.fill(INK)
         if self.hall is not None:
             self.hall.draw(screen)
             shade(screen, 160)
-            if self.name == "bag":
-                self.draw_bag(screen)
-            else:
-                pg.draw.rect(screen, TEAL, (252, 190, 456, 332), border_radius=18)
-                label(screen, "PAUSED", (480, 247), 50, center=True)
+            if self.name == "pause":
+                selected = self.hovered
+                if self.keyboard_focused:
+                    selected = self.index
+                self.app.hud_art.pause.draw(screen, self.elapsed, selected)
+                return
+            self.draw_bag(screen)
         for index, (title, action, rect) in enumerate(self.buttons):
             selected = index == self.index
             pg.draw.rect(screen, AMBER if selected else "#27484a", rect, border_radius=10)
@@ -910,13 +949,20 @@ class Menu:
     def draw_bag(self, screen):
         pg.draw.rect(screen, TEAL, (252, 152, 456, 382), border_radius=18)
         label(screen, "Bag", (480, 203), 50, center=True)
-        if not self.hall.pages:
-            label(screen, "No documents collected.", (480, 322), 25, center=True)
-            return
-        for index, page_id in enumerate(sorted(self.hall.pages)):
-            row = pg.Rect(300, 242 + index * 48, 360, 40)
-            pg.draw.rect(screen, "#27484a", row, border_radius=8)
-            label(screen, f"Document {page_id.rsplit('_', 1)[-1]}", row.center, 25, CREAM, True)
+        for page_id, row in self.bag_slots():
+            collected = page_id in self.hall.pages
+            pg.draw.rect(screen, "#27484a" if collected else "#1d3538", row, border_radius=8)
+            number = page_id.rsplit("_", 1)[-1]
+            label(screen, f"Document {number}" if collected else f"Slot {number} — Empty",
+                  row.center, 23, CREAM if collected else "#a7b9b7", True)
+
+    def bag_slots(self):
+        pages = sorted(self.hall.documents)
+        columns = max(1, math.ceil(len(pages) / 4))
+        width = (360 - (columns - 1) * 12) // columns
+        return [(page, pg.Rect(300 + (index % columns) * (width + 12),
+                               242 + index // columns * 48, width, 40))
+                for index, page in enumerate(pages)]
 
     def draw_landing(self, screen):
         screen.fill(LETTERBOX_FILL)
@@ -1035,12 +1081,11 @@ class Menu:
             screen.blit(toast_surf, toast)
             label(screen, self.feedback, toast.center, 25, AMBER, True)
 
-    @staticmethod
-    def story_slot_state(panel_index, depth):
+    def story_slot_state(self, panel_index, depth):
         if depth <= 0:
             fg_x = 486 if panel_index == 0 else 544
-            return (fg_x, 246), STORY_FG_ANGLES[panel_index], 1.0, 255
-        slot_pos, base_angle, scale, rgb_mult = STORY_STACK_SLOTS[min(depth - 1, len(STORY_STACK_SLOTS) - 1)]
+            return (fg_x, 246), story_panel_angle(panel_index), 1.0, 255
+        slot_pos, base_angle, scale, rgb_mult = self.story_art["stack_slots"][depth - 1]
         angle = base_angle if (panel_index % 2 == 0) else -base_angle
         return slot_pos, angle, scale, rgb_mult
 
@@ -1056,13 +1101,12 @@ class Menu:
         eased = 1.0 - (1.0 - t) ** 3
         step = self.story_step
 
-        # Draw stacked previous panels from oldest to newest
-        for prev in range(step):
+        # Draw the visible stack from oldest to newest.
+        for prev in range(max(0, step - len(art["stack_slots"])), step):
             new_depth = step - prev
             if t >= 1.0:
                 slot_pos, _, _, _ = self.story_slot_state(prev, new_depth)
-                depth_idx = min(new_depth - 1, len(STORY_STACK_SLOTS) - 1)
-                card_surf = art["stacked_cards"][prev][depth_idx]
+                card_surf = art["stacked_cards"][prev][new_depth - 1]
                 center = (picture.x + slot_pos[0], picture.y + slot_pos[1])
             else:
                 (x0, y0), a0, s0, m0 = self.story_slot_state(prev, new_depth - 1)
@@ -1094,8 +1138,8 @@ class Menu:
         screen.set_clip(previous_clip)
 
         # Unobtrusive bottom controls and progress prompt
-        final_panel_ready = step == len(STORY_PANELS) - 1 and t >= 1.0
-        on_final_panel = step == len(STORY_PANELS) - 1
+        on_final_panel = self.on_final_story_panel
+        final_panel_ready = on_final_panel and t >= 1.0
         font = pg.font.Font(None, 23)
 
         # Bottom-left Back button (buttons[1])
@@ -1120,11 +1164,7 @@ class Menu:
         screen.blit(back_label, back_label.get_rect(center=back_rect.center))
 
         # Bottom-center prompt
-        if on_final_panel:
-            prompt_str = "Start Level — Click or press Space (4/4)"
-        else:
-            prompt_str = f"Click or press Space to continue ({step + 1}/{len(STORY_PANELS)})"
-        prompt_text = font.render(prompt_str, True, "#fff6d6")
+        prompt_text = font.render(self.story_prompt(), True, "#fff6d6")
         prompt_rect = pg.Rect(0, 0, prompt_text.get_width() + 28, 30)
         prompt_rect.center = (picture.centerx, back_rect.centery)
         prompt_pill = pg.Surface(prompt_rect.size, pg.SRCALPHA)
@@ -1143,7 +1183,7 @@ class Menu:
         skip_rect = self.buttons[0][2]
         skip_active = self.hovered == 0 or (self.keyboard_focused and self.story_focus == 0)
         skip_pill = pg.Surface(skip_rect.size, pg.SRCALPHA)
-        if on_final_panel:
+        if on_final_panel and self.name == "story":
             pulse = 0.5 + 0.5 * math.sin(self.elapsed * 5.0)
             fill = (255, 218, 98, 250) if skip_active else (255, round(196 + 18 * pulse), 58, 244)
             border_col = (24, 24, 12, 245)

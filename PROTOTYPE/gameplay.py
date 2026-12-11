@@ -13,7 +13,7 @@ from hud import GameplayHUD
 import level_data as data
 from level_result import LevelResult
 from navigation import GRID_STEP, NavigationGrid, advance, body
-from room_doors import RoomDoor, door_frames
+from room_doors import RoomDoor
 from sprint import SprintController, SprintState
 from vision import DIRECTIONS, can_see, heading
 
@@ -564,8 +564,8 @@ def build_dog_animations(idle_sheet, walk_sheet, run_sheet, target_height=56):
 
 
 @lru_cache(maxsize=4)
-def build_dog_caught_art(effect_sheet, base_width=176):
-    """Crop and scale dog_caught_effect.png with transparent padding and cloud-center anchor ratios."""
+def build_capture_effect_art(effect_sheet, base_width=176):
+    """Crop and scale the capture artwork, retaining its alpha and cloud-center anchor."""
     if effect_sheet is None:
         return None
     bounds = effect_sheet.get_bounding_rect(min_alpha=16)
@@ -578,7 +578,7 @@ def build_dog_caught_art(effect_sheet, base_width=176):
 
 
 @lru_cache(maxsize=1)
-def dog_smoke_templates():
+def capture_smoke_templates():
     """Pre-rendered warm off-white / light-tan cartoon dust puff surfaces (SRCALPHA, no set_alpha)."""
     templates = []
     specs = (
@@ -607,6 +607,34 @@ def red_indicator_dot():
     pg.draw.circle(surface, (255, 42, 34, 245), center, 5)
     pg.draw.circle(surface, (255, 206, 172, 235), (13, 13), 2)
     return surface
+
+
+@lru_cache(maxsize=4)
+def directional_animation(idle, walk, run, height, *, rear_walk_idle=False, mirror_run=False):
+    if any(sheet is None for sheet in (idle, walk, run)):
+        return None
+
+    def frame(sheet, column, row, rows, mirror=False):
+        w, h = sheet.get_size()
+        left, right = column * w // 4, (column + 1) * w // 4
+        top, bottom = row * h // rows, (row + 1) * h // rows
+        pose = sheet.subsurface((left, top, right - left, bottom - top))
+        bounds = pose.get_bounding_rect(min_alpha=48)
+        if bounds.width and bounds.height:
+            pose = pose.subsurface(bounds)
+        size = max(1, round(pose.get_width() * height / pose.get_height())), height
+        scaled = pg.transform.smoothscale(pose, size)
+        return pg.transform.flip(scaled, True, False) if mirror else scaled
+
+    idle_order = (3, 7, 6, 5, 4, 0, 1, 2)
+    return {
+        "idle": tuple((frame(walk, 0, 0, 8) if rear_walk_idle and angle == 6 else
+                       frame(idle, order % 4, order // 4, 2),) for angle, order in enumerate(idle_order)),
+        "walk": tuple(tuple(frame(walk, column, (angle + 2) % 8, 8) for column in range(4))
+                      for angle in range(8)),
+        "run": tuple(tuple(frame(run, column, (angle + 2) % 8, 8, mirror_run and angle in (0, 1)) for column in range(4))
+                     for angle in range(8)),
+    }
 
 
 class ParkingGuard(Actor):
@@ -757,9 +785,14 @@ class ParkingGuard(Actor):
             self.state, self.timer = "idle", .42
 
 
-class GuardDog(ParkingGuard):
-    """Parking Lot guard dog with 8-direction idle/walk/run animations, A* pursuit, and search/sniff."""
-    is_dog = True
+class RoutedGuard(ParkingGuard):
+    """Patrol a lane and use the navigation grid for pursuit, search, and return."""
+    alert_seconds = data.DOG_ALERT_SECONDS
+    chase_speed = data.DOG_CHASE_SPEED
+    patrol_speed = data.DOG_PATROL_SPEED
+    turn_pause = data.DOG_TURN_PAUSE
+    walk_frame_seconds = data.DOG_WALK_FRAME_SECONDS
+    run_frame_seconds = data.DOG_RUN_FRAME_SECONDS
 
     def __init__(self, spawn, patrol, initial_heading=270, return_hubs=(), lane_x=None, lane_dot_ys=()):
         super().__init__(spawn, patrol, initial_heading, None, return_hubs, lane_x, lane_dot_ys)
@@ -812,10 +845,10 @@ class GuardDog(ParkingGuard):
     def sync_animation(self, dt):
         if self.state == "chase":
             target = "run"
-            frame_seconds = data.DOG_RUN_FRAME_SECONDS
+            frame_seconds = self.run_frame_seconds
         elif self.state in ("patrol", "return"):
             target = "walk"
-            frame_seconds = data.DOG_WALK_FRAME_SECONDS
+            frame_seconds = self.walk_frame_seconds
         else:
             target = "idle"
             frame_seconds = None
@@ -831,7 +864,7 @@ class GuardDog(ParkingGuard):
         else:
             self.frame_index = int((self.anim_age + 1e-9) / frame_seconds) % 4
 
-    def steer_dog(self, point, speed, dt, solids):
+    def steer_route(self, point, speed, dt, solids):
         delta = pg.Vector2(point) - self.position
         if delta.length_squared() <= 1e-6:
             self.is_moving = False
@@ -861,7 +894,7 @@ class GuardDog(ParkingGuard):
         if visible and self.state in ("idle", "patrol", "return"):
             self.previous_state = self.state
             self.state = "suspicious"
-            self.suspicion = data.DOG_ALERT_SECONDS
+            self.suspicion = self.alert_seconds
             self.is_moving = False
             to_player = player - self.position
             if to_player.length_squared() > 1e-6:
@@ -896,7 +929,7 @@ class GuardDog(ParkingGuard):
             moved = 0.0
             if self.chase_path:
                 waypoint = self.chase_path[0]
-                moved = self.steer_dog(waypoint, data.DOG_CHASE_SPEED, dt, solids)
+                moved = self.steer_route(waypoint, self.chase_speed, dt, solids)
                 if self.position.distance_to(waypoint) < 10:
                     self.chase_path.pop(0)
             if not visible:
@@ -936,14 +969,14 @@ class GuardDog(ParkingGuard):
         if self.state == "return":
             if self.return_path:
                 waypoint = self.return_path[0]
-                self.steer_dog(waypoint, data.DOG_PATROL_SPEED, dt, solids)
+                self.steer_route(waypoint, self.patrol_speed, dt, solids)
                 if self.position.distance_to(waypoint) < 10:
                     self.return_path.pop(0)
             if not self.return_path:
                 self.position.update(self.patrol[self.index])
                 self.index = (self.index + 1) % len(self.patrol)
                 self.state = "idle"
-                self.timer = data.DOG_TURN_PAUSE
+                self.timer = self.turn_pause
                 self.is_moving = False
                 next_vec = pg.Vector2(self.patrol[self.index]) - self.position
                 if next_vec.length_squared() > 1e-6:
@@ -959,18 +992,31 @@ class GuardDog(ParkingGuard):
             self.sync_animation(dt)
             return
         point = self.patrol[self.index]
-        self.steer_dog(point, data.DOG_PATROL_SPEED, dt, solids)
+        self.steer_route(point, self.patrol_speed, dt, solids)
         if self.position.distance_to(point) < 3:
             self.position.update(point)
             self.index = (self.index + 1) % len(self.patrol)
             self.state = "idle"
-            self.timer = data.DOG_TURN_PAUSE
+            self.timer = self.turn_pause
             self.is_moving = False
             next_vec = pg.Vector2(self.patrol[self.index]) - self.position
             if next_vec.length_squared() > 1e-6:
                 self.vision_heading = heading(next_vec)
                 self.direction = vector_to_direction_8(next_vec)
         self.sync_animation(dt)
+
+
+class GuardDog(RoutedGuard):
+    is_dog = True
+
+
+class ArchivistGuard(RoutedGuard):
+    alert_seconds = data.SUSPICION_SECONDS
+    chase_speed = data.CHASE_SPEED
+    patrol_speed = data.PATROL_SPEED
+    turn_pause = .42
+    walk_frame_seconds = .12
+    run_frame_seconds = .08
 
 
 def alpha_scaled(image, alpha):
@@ -1007,13 +1053,14 @@ class Hall:
         self.advance_player = advance if self.in_senate else parking_advance
         self.captor = None
         self.dog = None
+        self.archivist = None
         self.doors = []
         self.nav_grid = None
         if self.in_senate:
             self.navigation = NavigationGrid(self.config.size, self.solids)
             self.guards = [Guard(self.navigation)]
-            frames = {side: door_frames(app.art.load(asset)) for side, asset in ROOM_DOORS.items()}
-            self.doors = [RoomDoor(door, frames[door.side]) for door in data.DOORWAYS]
+            door_art = {side: tuple(map(app.art.load, paths)) for side, paths in ROOM_DOORS.items()}
+            self.doors = [RoomDoor(door, *door_art[door.side]) for door in data.DOORWAYS]
         else:
             self.documents = self.config.pages
             self.guards = []
@@ -1022,11 +1069,20 @@ class Hall:
                     guard = GuardDog(plan.spawn, plan.patrol, plan.initial_heading,
                                      self.config.return_hubs, plan.lane_x, plan.lane_dot_ys)
                     self.dog = guard
+                elif plan.kind == "archivist":
+                    guard = ArchivistGuard(plan.spawn, plan.patrol, plan.initial_heading,
+                                           self.config.return_hubs, plan.lane_x, plan.lane_dot_ys)
+                    self.archivist = guard
                 else:
                     guard = ParkingGuard(plan.spawn, plan.patrol, plan.initial_heading, plan.threshold,
                                          self.config.return_hubs, plan.lane_x, plan.lane_dot_ys)
                 self.guards.append(guard)
-            self.nav_grid = NavGrid(self.config.size, self.solids) if self.dog is not None else None
+            if any(isinstance(guard, RoutedGuard) for guard in self.guards):
+                self.nav_grid = NavGrid(self.config.size, self.solids)
+            if self.config.doors:
+                door_art = {side: tuple(map(app.art.load, paths)) for side, paths in ROOM_DOORS.items()}
+                self.doors = [RoomDoor(door, *door_art[door.side], world_coordinates=True)
+                              for door in self.config.doors]
         self.guard = self.guards[0]
         art = app.art
         if self.dog is not None:
@@ -1036,16 +1092,20 @@ class Hall:
                 art.load(data.DOG_RUN_SHEET),
                 56,
             )
-            self.dog_caught_art = build_dog_caught_art(art.load(data.DOG_CAUGHT_EFFECT))
-            self.dog_smoke = dog_smoke_templates()
         else:
             self.dog_anims = None
-            self.dog_caught_art = None
-            self.dog_smoke = ()
-        self.dog_caught_active = False
-        self.dog_caught_age = 0.0
-        self.dog_caught_point = pg.Vector2()
-        self.dog_smoke_puffs = []
+        self.capture_effect_art = build_capture_effect_art(art.load(data.CAPTURE_EFFECT_ART))
+        self.capture_smoke = capture_smoke_templates()
+        if self.archivist is not None:
+            self.archivist_animation = directional_animation(
+                *(app.art.load(path) for path in data.ARCHIVIST_SHEETS), 65, rear_walk_idle=True
+            )
+        else:
+            self.archivist_animation = None
+        self.capture_effect_active = False
+        self.capture_effect_age = 0.0
+        self.capture_effect_point = pg.Vector2()
+        self.capture_smoke_puffs = []
         self.red_dot = red_indicator_dot() if not self.in_senate else None
         self.rooms = self.config.rooms
         spawn_rect = self.footprint(self.player.position)
@@ -1102,6 +1162,11 @@ class Hall:
         return self.player.position.distance_to(self.config.exit) <= self.config.exit_radius
 
     @property
+    def exit_guarded(self):
+        zone = self.config.dog_exit_zone
+        return zone is not None and self.dog is not None and zone.colliderect(self.footprint(self.dog.position))
+
+    @property
     def elapsed(self):
         return self.active_milliseconds / 1000
 
@@ -1112,35 +1177,37 @@ class Hall:
     def interact(self):
         if not self.near_exit or self.paused or self.outcome:
             return
+        if self.exit_guarded:
+            return
         self.finish_attempt(was_caught=False)
 
-    def clear_dog_particles(self):
-        """Clear active dog-caught smoke particles when pausing or resetting."""
-        self.dog_smoke_puffs.clear()
+    def clear_capture_particles(self):
+        """Clear capture smoke and return the dog's pause animation to its first frame."""
+        self.capture_smoke_puffs.clear()
         if self.dog is not None and not self.outcome:
             self.dog.anim_age = 0.0
             self.dog.frame_index = 0
 
     def reset_dog_state(self):
-        """Clear dog-caught sequence, smoke particles, and reset the dog's AI/animation state."""
-        self.dog_caught_active = False
-        self.dog_caught_age = 0.0
-        self.dog_smoke_puffs.clear()
+        """Clear the capture sequence and reset the dog's AI and animation."""
+        self.capture_effect_active = False
+        self.capture_effect_age = 0.0
+        self.capture_smoke_puffs.clear()
         if self.dog is not None:
             self.dog.reset()
 
-    def start_dog_caught_effect(self, capture_point):
-        self.dog_caught_active = True
-        self.dog_caught_age = 0.0
-        self.dog_caught_point = pg.Vector2(capture_point)
-        self.dog_smoke_puffs = []
+    def start_capture_effect(self, capture_point):
+        self.capture_effect_active = True
+        self.capture_effect_age = 0.0
+        self.capture_effect_point = pg.Vector2(capture_point)
+        self.capture_smoke_puffs = []
         puff_count = 12
         for idx in range(puff_count):
             base_angle = (2.0 * math.pi * idx) / puff_count
             jitter = ((idx % 3) - 1) * 0.09
             angle = base_angle + jitter
             in_bubble_quadrant = math.cos(angle) > 0.15 and math.sin(angle) < -0.15
-            self.dog_smoke_puffs.append({
+            self.capture_smoke_puffs.append({
                 "angle": angle,
                 "start_radius": 28.0 + (idx % 3) * 6.0,
                 "travel": 46.0 + (idx % 4) * 10.0,
@@ -1165,11 +1232,11 @@ class Hall:
             self.captor = captor or self.guard
             self.captor.state = "caught"
             self.player.animate("caught", 0)
-            if getattr(self.captor, "is_dog", False):
+            if isinstance(self.captor, RoutedGuard):
                 self.captor.sync_animation(0.0)
-                self.start_dog_caught_effect((self.player.position + self.captor.position) * 0.5)
             else:
                 self.captor.animate("guard_caught", 0)
+            self.start_capture_effect((self.player.position + self.captor.position) * 0.5)
         else:
             self.app.audio.play_sequence("exit_open", distance=self.player.position.distance_to(self.config.exit))
             self.outcome = "victory"
@@ -1197,20 +1264,26 @@ class Hall:
         if self.paused:
             return
         self.hud.folder.update(dt)
-        if self.outcome:
-            if self.dog_caught_active:
-                self.dog_caught_age += dt
-                self.dog_smoke_puffs = [
-                    puff for puff in self.dog_smoke_puffs
-                    if self.dog_caught_age < puff["delay"] + puff["duration"]
-                ]
-                if self.dog_caught_age >= data.DOG_CAUGHT_SECONDS:
-                    self.dog_smoke_puffs.clear()
-                    self.app.show_result(self.result)
+        if self.outcome == "caught":
+            if not self.capture_effect_active:
                 return
-            self.player.animate(self.outcome, dt)
-            if self.outcome == "caught":
+            self.capture_effect_age += dt
+            self.capture_smoke_puffs = [
+                puff for puff in self.capture_smoke_puffs
+                if self.capture_effect_age < puff["delay"] + puff["duration"]
+            ]
+            self.player.animate("caught", dt)
+            duration = data.CAPTURE_EFFECT_SECONDS
+            if not isinstance(self.captor, RoutedGuard):
                 self.captor.animate("guard_caught", dt)
+                duration = max(duration, self.app.art.duration("caught"))
+            if self.capture_effect_age >= duration:
+                self.capture_effect_active = False
+                self.capture_smoke_puffs.clear()
+                self.app.show_result(self.result)
+            return
+        if self.outcome == "victory":
+            self.player.animate(self.outcome, dt)
             if self.player.age >= self.app.art.duration(self.outcome):
                 self.app.show_result(self.result)
             return
@@ -1219,8 +1292,9 @@ class Hall:
         if count_time:
             self.advance_clock(round(dt * 1000))
         self.message_time -= dt
+        occupants = (self.player.position, *(guard.position for guard in self.guards))
         for door in self.doors:
-            cue = door.update(dt, (self.player.position, self.guard.position))
+            cue = door.update(dt, occupants)
             if cue:
                 distance = self.player.position.distance_to(door.barrier.center)
                 self.app.audio.play(cue, distance=distance)
@@ -1277,7 +1351,7 @@ class Hall:
             if self.in_senate:
                 guard.update(dt, self.player.position, self.solids, doors, noises=self.noises, walls=self.walls)
             else:
-                guard.update(dt, self.player.position, self.solids, self.nav_grid)
+                guard.update(dt, self.player.position, solids, self.nav_grid)
             self.app.audio.captor_transition(previous_state, guard.state)
             if player_rect.colliderect(self.footprint(guard.position)):
                 self.finish_attempt(was_caught=True, captor=guard)
@@ -1408,6 +1482,8 @@ class Hall:
             for wall in self.solids:
                 pg.draw.rect(screen, "#a3784f", pg.Rect(self.project(wall.topleft), wall.size))
             label(screen, "TEMPORARY MAP", (20, 103))
+        if self.in_senate:
+            self.draw_patrol_dots(screen)
         if not self.outcome:
             blockers = self.solids + self.door_blockers
             for guard in self.guards:
@@ -1419,10 +1495,8 @@ class Hall:
                 for guard in self.guards:
                     for dot in guard.forward_lane_dots():
                         screen.blit(dot_image, dot_image.get_rect(center=self.project(dot)))
-        if self.in_senate:
-            self.draw_patrol_dots(screen)
-            if not self.outcome:
-                self.draw_noise_waves(screen)
+        if self.in_senate and not self.outcome:
+            self.draw_noise_waves(screen)
         exit_point = self.project(self.config.exit)
         color = "#9ce4ad"
         sign = pg.Rect(0, 0, 54, 24)
@@ -1450,8 +1524,10 @@ class Hall:
         layers = [(depth, image, self.project(point)) for depth, image, point in self.foreground]
         layers.extend(layer for door in self.doors if (layer := door.draw_layer(self.project)))
         actors = [(guard, 65) for guard in self.guards] + [(self.player, 59)]
+        replace_caught_sprites = (self.capture_effect_active and self.capture_effect_art is not None
+                                  and isinstance(self.captor, RoutedGuard))
         for actor, height in actors:
-            if self.dog_caught_active and actor in (self.player, self.captor):
+            if replace_caught_sprites and actor in (self.player, self.captor):
                 continue
             foot = self.project(actor.position)
             if actor is self.dog and self.dog_anims is not None:
@@ -1463,8 +1539,13 @@ class Hall:
                 continue
             if actor is self.dog:
                 frame = self.app.art.placeholder()
+            elif actor is self.archivist and self.archivist_animation:
+                clip = "idle" if self.paused or self.outcome else actor.anim_state
+                poses = self.archivist_animation[clip][actor.vision_heading // 45 % 8]
+                frame = poses[0 if clip == "idle" else actor.frame_index % len(poses)]
             else:
-                frame = self.app.art.actor(actor.clip, actor.direction, actor.age, height, bool(self.outcome))
+                direction = heading_to_direction(actor.vision_heading) if actor is self.archivist else actor.direction
+                frame = self.app.art.actor(actor.clip, direction, actor.age, height, bool(self.outcome))
             layers.append((actor.position.y, frame, frame.get_rect(midbottom=foot)))
         for _, image, point in sorted(layers, key=lambda layer: layer[0]):
             screen.blit(image, point)
@@ -1482,15 +1563,17 @@ class Hall:
             if rounded > 0:
                 surface.set_alpha(rounded)
                 screen.blit(surface, self.project(room.fog_rect.topleft))
-        if self.dog_caught_active:
-            self.draw_dog_caught_effect(screen)
+        if self.capture_effect_active:
+            self.draw_capture_effect(screen)
         if self.debug_collision and self.in_senate:
             self.draw_collision_debug(screen)
             self.draw_hearing_debug(screen)
         screen.set_clip(None)
 
         message = self.message if self.message_time > 0 else ""
-        if not message and self.near_exit:
+        if self.near_exit and self.exit_guarded:
+            message = "Exit guarded! Wait for the dog to move down the aisle."
+        elif not message and self.near_exit:
             message = "Press E to open the exit."
         if self.outcome:
             message = "Caught! The documents were taken back." if self.outcome == "caught" else "Exit open!"
@@ -1504,10 +1587,10 @@ class Hall:
         self.hud.draw(screen, None if self.outcome else self.sprint)
 
     def _draw_smoke_ring(self, screen, center_x, center_y, foreground):
-        if not self.dog_smoke:
+        if not self.capture_smoke:
             return
-        age = self.dog_caught_age
-        for puff in self.dog_smoke_puffs:
+        age = self.capture_effect_age
+        for puff in self.capture_smoke_puffs:
             if puff.get("foreground", False) != foreground:
                 continue
             local_age = age - puff["delay"]
@@ -1524,21 +1607,21 @@ class Hall:
             alpha = round(puff["peak_alpha"] * fade_in * fade_out)
             if alpha <= 2:
                 continue
-            template = self.dog_smoke[puff["variant"] % len(self.dog_smoke)]
+            template = self.capture_smoke[puff["variant"] % len(self.capture_smoke)]
             pw = max(2, round(template.get_width() * scale))
             ph = max(2, round(template.get_height() * scale))
             scaled_puff = pg.transform.smoothscale(template, (pw, ph))
             faded_puff = alpha_scaled(scaled_puff, alpha)
             screen.blit(faded_puff, faded_puff.get_rect(center=(round(px), round(py))))
 
-    def draw_dog_caught_effect(self, screen):
-        """Render the 360-degree cartoon smoke ring and popping/rumbling dog_caught_effect cloud."""
-        center_x, center_y = self.project((self.dog_caught_point.x, self.dog_caught_point.y - 24))
-        age = self.dog_caught_age
+    def draw_capture_effect(self, screen):
+        """Draw the alert bubble and expanding ring of smoke around the capture point."""
+        center_x, center_y = self.project((self.capture_effect_point.x, self.capture_effect_point.y - 24))
+        age = self.capture_effect_age
         self._draw_smoke_ring(screen, center_x, center_y, foreground=False)
 
-        if self.dog_caught_art is not None:
-            base_surface, (anchor_rx, anchor_ry) = self.dog_caught_art
+        if self.capture_effect_art is not None:
+            base_surface, (anchor_rx, anchor_ry) = self.capture_effect_art
             if age < 0.20:
                 t = max(0.0, age / 0.20)
                 ease_out = 1.0 - (1.0 - t) ** 3

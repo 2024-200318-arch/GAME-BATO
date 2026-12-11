@@ -1,27 +1,20 @@
 """Automatic room doors shared by player movement and captor sight."""
 import pygame as pg
 
+from hall_art import door_artwork
 import level_data as data
 from navigation import body
 
-FRAME_SIZE = (144, 174)
-FRAME_COUNT = 9
-ANCHOR = (72, 77)
 CLEARANCE = .88
 
 
-def door_frames(sheet):
-    if sheet is None:
-        return ()
-    size = data.world_point(FRAME_SIZE)
-    return tuple(pg.transform.smoothscale(sheet.subsurface((index * FRAME_SIZE[0], 0, *FRAME_SIZE)), size)
-                 for index in range(FRAME_COUNT))
-
-
 class RoomDoor:
-    def __init__(self, layout, frames):
-        self.hinge = data.world_point(layout.hinge)
-        self.frames = frames
+    def __init__(self, layout, closed, sheet, *, world_coordinates=False):
+        self.hinge = layout.hinge if world_coordinates else data.world_point(layout.hinge)
+        self.closed_bounds = pg.Rect(layout.closed_bounds if world_coordinates else data.world_rect(layout.closed_bounds))
+        self.closed_image, self.open_frames, self.anchor = door_artwork(
+            closed, sheet, self.closed_bounds.size
+        )
         self.barrier = pg.Rect(layout.barrier)
         self.trigger = self.barrier.inflate(2 * data.DOOR_TRIGGER, 2 * data.DOOR_TRIGGER)
         self.progress = 0.0
@@ -50,10 +43,14 @@ class RoomDoor:
                 return "door_open" if motion > 0 else "door_close"
 
     def draw_layer(self, project):
-        if not self.frames:
+        if self.progress == 0.0:
+            if self.closed_image is None:
+                return None
+            return self.hinge[1], self.closed_image, project(self.closed_bounds.topleft)
+        if not self.open_frames:
             return None
-        frame = self.frames[round(self.progress * (FRAME_COUNT - 1))]
+        index = max(0, round(self.progress * len(self.open_frames)) - 1)
+        frame = self.open_frames[index]
         x, y = project(self.hinge)
-        ax, ay = data.world_point(ANCHOR)
-        depth = self.hinge[1] + round((1 - self.progress) * self.barrier.height)
-        return depth, frame, (x - ax, y - ay)
+        ax, ay = self.anchor
+        return self.hinge[1], frame, (x - ax, y - ay)

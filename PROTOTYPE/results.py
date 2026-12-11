@@ -39,7 +39,7 @@ class ResultsScene:
         self.skipped_with = None
         self.leaving = False
         self.feedback_until = 0
-        self.feedback = text("COMING SOON  •  RECORDS ARCHIVE", 24)
+        self.feedback = text("COMING SOON  •  COMMITTEE WING", 24)
         self.unsaved = text("Progress could not be saved.", 23)
         self.fade = opaque_surface((WIDTH, HEIGHT))
         self.fade.fill("#071f21")
@@ -77,11 +77,18 @@ class ResultsScene:
             return
         self.app.audio.play("ui_click")
         action = self.buttons[index][1]
+        if self.result.level_id == "records_archive" and self.result.escaped and action in ("select", "next"):
+            self.leaving = True
+            self.app.leave_result("outro")
+            return
         if action == "next":
             if self.next_enabled:
                 if self.result.level_id == "senate_hall":
                     self.leaving = True
-                    self.app.leave_result("gameplay", "parking_lot")
+                    self.app.leave_result("story", "parking_lot")
+                elif self.result.level_id == "parking_lot":
+                    self.leaving = True
+                    self.app.leave_result("story", "records_archive")
                 else:
                     self.feedback_until = self.elapsed + 3
             return

@@ -87,13 +87,15 @@ FAILED uses the caught character, logo, and columns from the existing artwork in
 
 Six rooms connect to the main hall. The west side contains West Storage, Records Archive, and Executive Office. The east side contains Administrative Office, Conference, and Equipment Storage. The north double doorway is the exit.
 
-In `level_data.py`, author room bounds, doorway bounds, wall and furniture rectangles, and foreground outlines against the revised 1448 × 1086 artwork. Rectangles use left, top, right, and bottom edges. Floor checkpoints identify open interior areas that the verification suite must reach. The conversion to 1133 × 850 world pixels happens in the level configuration and renderer, independently of the window size. The player spawn, pickups, and exit are expressed directly in world pixels.
+In `level_data.py`, author room bounds, doorway bounds, wall and furniture rectangles, and foreground outlines against the revised 1535 × 1024 artwork. Rectangles use left, top, right, and bottom edges. Floor checkpoints identify open interior areas that the verification suite must reach. The conversion to 1279 × 853 world pixels happens in the level configuration and renderer, independently of the window size. The player spawn, pickups, and exit are expressed directly in world pixels.
 
 The patrol segments use marked points measured on the artwork and native-pixel connectors at the north and south ends. The game converts those points to world pixels and uses them for both movement and rendering. The map loader restores the floor under the original painted marks in memory so the game can recolor each dot.
 
 Press **F3** in gameplay to toggle the development overlay. Walls are red, furniture is orange, entrances are green, the player is blue, and the captor and the full patrol loop are purple. Green grid dots show the connected walking area, red dots show blocked positions, and yellow dots identify clear points beyond the connected area. The display includes room boundaries and the current player and mouse world coordinates. Each attempt starts with the overlay off.
 
 Door trigger areas appear in yellow, blocked door thresholds in pink, and uncollected documents as gold circles. The navigation grid shows routes with automatic doors available. Both actors open them from either side. A door stays open near either actor and closes one second after the area clears. It opens and closes in 0.25 seconds. The blocker remains until the leaf is nearly open and controls both movement and sight.
+
+The lower and middle passages turn through the floor-level opening beside the portrait walls. The closed state uses the narrow `Door_West_Closed.png` and `Door_East_Closed.png` wood inserts, sized to each wall jamb. `Door_West.png` and `Door_East.png` supply eight poses of the moving leaf, anchored at the lower hinge and swung into the room. See the [Windows captures of all six door cycles](../docs/level1-recessed-doors.png).
 
 ## Sprite layouts
 
@@ -113,7 +115,7 @@ The four-direction source order is down, left, right, up. The first and second c
 
 ## Asset gaps and temporary visuals
 
-Gameplay loads `ENVIRONMENT/SENATE HALLWAY/Senate_Hallway_Playable.png`, the working background derived from the approved `Senate_Hallway_Revised.png`. The approved image is byte-for-byte as supplied. `Senate_Hallway_Previous.png` backs up the preceding revision. `Door_West.png` and `Door_East.png` are nine-frame transparent animations based on the wooden panels and brass hardware in the approved map. The runtime background clears the painted leaves, shortens the shelf by the archive entrance, and gives the equipment rack more clearance. Traced masks provide occlusion at selected walls and furniture.
+Gameplay loads `ENVIRONMENT/SENATE HALLWAY/Senate_Hallway_Playable.png`, the working background derived from the approved `Senate_Hallway_Revised.png`. The approved image is byte-for-byte as supplied. `Senate_Hallway_Previous.png` backs up the preceding revision. The runtime background clears the painted leaves, shortens the shelf by the archive entrance, and gives the equipment rack more clearance. Traced masks provide occlusion at selected walls and furniture.
 
 These requested standalone files are absent from the ZIP:
 

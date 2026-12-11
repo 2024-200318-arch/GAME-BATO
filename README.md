@@ -69,7 +69,7 @@ Next opens Parking Lot after either kind of Senate Hall escape. Retry starts a f
 | --- | --- |
 | Senate Hall | Playable and replayable |
 | Parking Lot | Playable after a Senate Hall escape |
-| Records Archive | Planned. Map, character, and story assets are included |
+| Records Archive | Stage 1 playable after a Parking Lot escape |
 | Committee Wing | Planned |
 | Service Exit | Planned |
 
@@ -106,7 +106,7 @@ Start from current `main`, work on a feature branch, and open a pull request for
 ## Limitations and troubleshooting
 
 - The title, level map, and comic use temporary layouts. Background warnings for the optional title, map, comic, and standalone door PNGs are expected.
-- Senate Hall and Parking Lot are playable. The remaining level markers are placeholders.
+- Senate Hall, Parking Lot, and Stage 1 of Records Archive are playable. The remaining level markers are placeholders.
 - The mission-start cue and movement sounds lower gameplay music while active. Missing audio files leave the corresponding cues silent. Character animations use four sprite directions, including side poses for diagonal movement.
 - If Pygame cannot be imported, install from the pinned requirements using the same Python interpreter you use to launch the game. On Windows, invoking `.\.venv\Scripts\python.exe` directly also avoids PowerShell activation restrictions.
 - If menus work in tests but no window appears when playing, unset `SDL_VIDEODRIVER=dummy` for the interactive launch.

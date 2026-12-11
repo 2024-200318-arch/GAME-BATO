@@ -25,7 +25,7 @@ class App:
         self.art = Art()
         self.save_path = save_path if save_path is not None else ROOT / "data" / "progress.json"
         self.audio = AudioManager(settings_path=self.save_path.with_name("audio.json"))
-        self.hud_art = HUDArt(self.art)
+        self.hud_art = HUDArt(self.art, self.canvas.get_size())
         self.results_art = {}
         self.vision = Vision(self.art)
         self.progress = self.saved_progress = read_progress(self.save_path)
@@ -70,7 +70,7 @@ class App:
         self.audio.select_music(MusicState.PAUSED)
         hall.paused = True
         hall.hud.pressed = None
-        hall.clear_dog_particles()
+        hall.clear_capture_particles()
         self.scene = Menu(self, name, hall)
 
     def resume(self, hall):
@@ -86,9 +86,10 @@ class App:
 
     def record_result(self, result):
         self.audio.select_music(MusicState.RESULTS)
-        was_unlocked = self.completed
+        previous = self.progress
         self.progress = self.progress.record(result)
-        self.unlock_pending = self.unlock_pending or (self.completed and not was_unlocked)
+        self.unlock_pending |= (self.completed and not previous.completed or
+                                self.progress.parking_completed and not previous.parking_completed)
         if self.progress != self.saved_progress and write_progress(self.save_path, self.progress):
             self.saved_progress = self.progress
 

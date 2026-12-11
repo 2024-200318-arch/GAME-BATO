@@ -52,12 +52,19 @@ class Doorway:
     bounds: tuple
     hinge: tuple
     side: int
+    frame_top: int
 
     @property
     def barrier(self):
         _, top, _, bottom = self.bounds
         x, _ = self.hinge
         return world_rect((x - 5, top, x + 5, bottom))
+
+    @property
+    def closed_bounds(self):
+        x, bottom = self.hinge
+        left, right = (-22, 5) if self.side < 0 else (-5, 22)
+        return x + left, self.frame_top, x + right, bottom
 
 
 @dataclass(frozen=True)
@@ -76,12 +83,12 @@ ROOMS = (
 )
 
 DOORWAYS = (
-    Doorway("West Storage", (452, 161, 511, 244), (494, 161), -1),
-    Doorway("Records Archive", (453, 440, 563, 535), (494, 440), -1),
-    Doorway("Executive Office", (453, 759, 565, 853), (494, 759), -1),
-    Doorway("Administrative Office", (1025, 161, 1082, 244), (1043, 161), 1),
-    Doorway("Conference", (972, 440, 1083, 535), (1043, 440), 1),
-    Doorway("Equipment Storage", (972, 759, 1083, 853), (1043, 759), 1),
+    Doorway("West Storage", (452, 161, 511, 244), (501, 244), -1, 161),
+    Doorway("Records Archive", (453, 520, 563, 560), (501, 569), -1, 440),
+    Doorway("Executive Office", (453, 840, 565, 880), (501, 889), -1, 758),
+    Doorway("Administrative Office", (1025, 161, 1082, 244), (1034, 244), 1, 161),
+    Doorway("Conference", (972, 520, 1083, 560), (1034, 569), 1, 440),
+    Doorway("Equipment Storage", (972, 840, 1083, 880), (1034, 889), 1, 758),
 )
 
 WALLS = tuple(map(world_rect, (
@@ -93,14 +100,12 @@ WALLS = tuple(map(world_rect, (
     (1053, 259, 1500, 385), (1053, 630, 1500, 770),
     # West hallway wall broken at the three door frames.
     (480, 41, 505, 161), (481, 244, 513, 276), (481, 276, 545, 302),
-    (481, 302, 562, 440), (481, 535, 542, 564), (481, 564, 564, 759),
-    (481, 853, 505, 962),
+    (481, 302, 562, 520), (481, 560, 542, 569), (481, 569, 564, 840),
+    (481, 880, 505, 962),
     # East hallway wall.
     (1030, 41, 1055, 161), (1020, 244, 1055, 276), (991, 276, 1055, 302),
-    (973, 302, 1055, 440), (992, 535, 1055, 564), (972, 564, 1055, 759),
-    (1030, 853, 1055, 962),
-    # Base of the projection below the middle and lower wall faces.
-    (507, 514, 563, 535), (973, 514, 1028, 535),
+    (973, 302, 1055, 520), (992, 560, 1055, 569), (972, 569, 1055, 840),
+    (1030, 880, 1055, 962),
 )))
 
 FURNITURE = tuple(map(world_rect, (
@@ -109,7 +114,7 @@ FURNITURE = tuple(map(world_rect, (
     # Records. The right-hand shelving was replaced by a short cupboard.
     (41, 423, 87, 604), (84, 398, 106, 483), (109, 575, 156, 604),
     (135, 340, 208, 394), (216, 435, 270, 603), (268, 400, 285, 473),
-    (303, 341, 391, 394), (403, 372, 458, 408),
+    (303, 341, 391, 394), (404, 380, 464, 423),
     # Executive office.
     (54, 804, 80, 833), (92, 749, 221, 787), (243, 752, 274, 782),
     (363, 777, 458, 816), (167, 800, 217, 831), (124, 860, 269, 911),
@@ -125,7 +130,7 @@ FURNITURE = tuple(map(world_rect, (
     (1171, 551, 1217, 600), (1245, 602, 1305, 630), (1347, 551, 1389, 607),
     (1356, 481, 1403, 548), (1354, 439, 1391, 474),
     # Equipment.
-    (1115, 774, 1218, 852), (1218, 762, 1317, 804), (1334, 787, 1376, 825),
+    (1094, 774, 1218, 852), (1218, 762, 1317, 804), (1334, 787, 1376, 825),
     (1380, 771, 1479, 829),
     # Hallway.
     (557, 150, 589, 185), (946, 150, 978, 185),
@@ -141,8 +146,8 @@ def foreground_rect(bounds):
 
 
 FOREGROUND = tuple(map(foreground_rect, (
-    (48, 61, 180, 198), (401, 335, 462, 408), (303, 311, 392, 394),
-    (124, 823, 271, 910), (1115, 686, 1218, 852), (1380, 695, 1479, 829),
+    (48, 61, 180, 198), (404, 328, 464, 423), (303, 311, 392, 394),
+    (124, 823, 271, 910), (1094, 686, 1218, 852), (1380, 695, 1479, 829),
     (12, 257, 466, 289), (12, 628, 466, 651),
     (1073, 257, 1520, 286), (1073, 630, 1520, 653),
     (565, 892, 616, 1005), (921, 892, 971, 1005),
@@ -154,10 +159,10 @@ FOREGROUND = tuple(map(foreground_rect, (
     Foreground(((1190, 486), (1212, 432), (1245, 406), (1310, 406), (1343, 424),
                 (1367, 479), (1362, 545), (1341, 581), (1316, 594),
                 (1235, 594), (1205, 568), (1190, 539)), 594),
-    Foreground(((481, 244), (505, 244), (562, 297), (562, 440), (481, 440)), 440),
-    Foreground(((481, 535), (505, 535), (564, 561), (564, 759), (481, 759)), 759),
-    Foreground(((1030, 244), (1055, 244), (1055, 440), (973, 440), (974, 297)), 440),
-    Foreground(((1030, 535), (1055, 535), (1055, 759), (972, 759), (972, 561)), 759),
+    Foreground(((481, 244), (505, 244), (562, 297), (562, 519), (481, 519)), 519),
+    Foreground(((481, 569), (564, 561), (564, 839), (481, 839)), 839),
+    Foreground(((1030, 244), (1055, 244), (1055, 519), (973, 519), (974, 297)), 519),
+    Foreground(((972, 561), (1055, 569), (1055, 839), (972, 839)), 839),
 )
 
 WALK_SPEED = 154
@@ -275,13 +280,13 @@ DOG_REPATH_SECONDS = .22
 DOG_TURN_PAUSE = .75
 DOG_WALK_FRAME_SECONDS = .12
 DOG_RUN_FRAME_SECONDS = .08
-DOG_CAUGHT_SECONDS = 1.05
+CAPTURE_EFFECT_SECONDS = 1.05
 ROOM_FADE_SECONDS = .28
 LEVEL_2_MAP = "assets/level_2/parking_lot_map.png"
 DOG_IDLE_SHEET = "assets/level_2/dog/dog_idle_8dir.png"
 DOG_WALK_SHEET = "assets/level_2/dog/dog_walk_8dir.png"
 DOG_RUN_SHEET = "assets/level_2/dog/dog_run_8dir.png"
-DOG_CAUGHT_EFFECT = "assets/level_2/dog/dog_caught_effect.png"
+CAPTURE_EFFECT_ART = "assets/level_2/dog/dog_caught_effect.png"
 
 
 @dataclass(frozen=True)
@@ -319,6 +324,8 @@ class LevelConfig:
     rooms: tuple[RoomZone, ...] = ()
     return_hubs: tuple[tuple[int, int], ...] = ()
     background_color: str = "#533629"
+    doors: tuple = ()
+    dog_exit_zone: pg.Rect | None = None
 
 
 PARKING_ROOMS = (
@@ -329,6 +336,90 @@ PARKING_ROOMS = (
     RoomZone("breakroom", pg.Rect(1143, 355, 168, 170), pg.Rect(1118, 355, 193, 170)),
     RoomZone("senate_entrance", pg.Rect(1143, 543, 168, 158), pg.Rect(1118, 543, 193, 158)),
 )
+
+
+# Archive geometry is measured on the 1000 x 563 map preview, then scaled to world pixels.
+ARCHIVE_SIZE = (1600, 900)
+ARCHIVE_SPAWN = (800, 718)
+ARCHIVE_EXIT = (800, 192)
+ARCHIVIST_SHEETS = tuple(f"assets/level_3/archivist/archivist_{clip}_8dir.png"
+                         for clip in ("idle", "walk", "run"))
+
+
+def archive_point(point):
+    return tuple(round(value * 1.6) for value in point)
+
+
+def archive_rect(bounds):
+    left, top, right, bottom = archive_point(bounds)
+    return left, top, right - left, bottom - top
+
+
+@dataclass(frozen=True)
+class ArchiveDoor:
+    side: int
+    x: int
+    top: int
+    bottom: int
+
+    @property
+    def barrier(self):
+        return archive_rect((self.x - 6, self.top, self.x + 6, self.bottom))
+
+    @property
+    def hinge(self):
+        return archive_point((self.x, self.bottom))
+
+    @property
+    def closed_bounds(self):
+        return self.barrier
+
+
+ARCHIVE_DOORS = (
+    ArchiveDoor(-1, 195, 181, 237), ArchiveDoor(-1, 208, 290, 340), ArchiveDoor(-1, 196, 419, 475),
+    ArchiveDoor(1, 802, 181, 237), ArchiveDoor(1, 788, 290, 340), ArchiveDoor(1, 801, 419, 475),
+)
+ARCHIVE_ROOMS = tuple(
+    RoomZone(name, pg.Rect(archive_rect(bounds)), pg.Rect(archive_rect(bounds)).union(door.barrier))
+    for (name, bounds), door in zip((
+        ("Conference Room", (22, 135, 189, 249)), ("Globe Study", (22, 263, 202, 371)),
+        ("File Storage", (22, 385, 190, 513)), ("Lounge", (809, 135, 979, 249)),
+        ("Kids Reading Corner", (794, 263, 979, 371)), ("Archive Stacks", (808, 385, 979, 513)),
+    ), ARCHIVE_DOORS)
+)
+ARCHIVE_WALLS = tuple(map(archive_rect, (
+    (0, 0, 1000, 109), (0, 109, 365, 134), (632, 109, 1000, 134),
+    (0, 134, 22, 563), (979, 134, 1000, 563), (22, 515, 979, 563),
+    (22, 249, 211, 263), (22, 371, 211, 385), (789, 249, 979, 263), (789, 371, 979, 385),
+    (189, 134, 201, 181), (189, 237, 201, 249), (202, 263, 214, 290), (202, 340, 214, 371),
+    (190, 385, 202, 419), (190, 475, 202, 515), (796, 134, 808, 181), (796, 237, 808, 249),
+    (782, 263, 794, 290), (782, 340, 794, 371), (795, 385, 807, 419), (795, 475, 807, 515),
+    (376, 469, 456, 515), (543, 469, 625, 515), (456, 465, 543, 515),
+)))
+ARCHIVE_FURNITURE = tuple(map(archive_rect, (
+    # Shelf fronts, cart wheels, and the wall-height aisle dividers.
+    *((265, y, 376, y + 27) for y in (177, 219, 263, 311)),
+    *((624, y, 734, y + 27) for y in (177, 219, 263, 311)),
+    (311, 362, 363, 385), (635, 362, 688, 385),
+    (397, 175, 414, 385), (586, 175, 604, 385),
+    (429, 139, 455, 171), (546, 139, 571, 171),
+    (387, 373, 413, 400), (587, 373, 613, 400),
+    (425, 200, 479, 268), (520, 200, 575, 268),
+    (422, 300, 479, 376), (521, 300, 577, 376), (455, 403, 544, 435),
+    (234, 443, 269, 489), (279, 443, 350, 489), (361, 443, 395, 479),
+    (609, 443, 643, 479), (653, 443, 724, 489), (735, 443, 768, 489),
+    (294, 485, 334, 511), (672, 485, 709, 511),
+    # Furniture inside the six side rooms.
+    (42, 205, 159, 234), (150, 154, 175, 205),
+    (30, 298, 82, 336), (88, 323, 140, 363), (142, 295, 189, 332), (28, 344, 62, 366),
+    (25, 439, 147, 501), (150, 437, 170, 493),
+    (817, 151, 851, 201), (849, 196, 963, 234),
+    (810, 295, 914, 320), (846, 346, 923, 369), (941, 278, 971, 335),
+    (832, 415, 864, 483), (884, 415, 917, 483), (939, 415, 969, 483), (865, 478, 905, 504),
+)))
+ARCHIVE_PAGES = {f"page_{index:02d}": archive_point(point) for index, point in enumerate((
+    (116, 177), (153, 348), (104, 510), (900, 173), (949, 352), (922, 497), (251, 247), (748, 296),
+), 1)}
 
 LEVEL_CONFIGS = {
     "senate_hall": LevelConfig(
@@ -371,6 +462,27 @@ LEVEL_CONFIGS = {
         rooms=PARKING_ROOMS,
         return_hubs=PARKING_RETURN_HUBS,
         background_color="#23201e",
+    ),
+    "records_archive": LevelConfig(
+        level_id="records_archive", title="Records Archive",
+        map_path="assets/level_3/records_archive_map.png", size=ARCHIVE_SIZE,
+        spawn=ARCHIVE_SPAWN, exit=ARCHIVE_EXIT, exit_radius=55, show_door_art=False,
+        pages=ARCHIVE_PAGES, walls=ARCHIVE_WALLS, furniture=ARCHIVE_FURNITURE,
+        guards=(
+            GuardPlan(archive_point((233, 171)), tuple(map(archive_point, ((233, 171), (233, 394)))),
+                      lane_x=373, lane_dot_ys=tuple(round(y * 1.6) for y in range(170, 395, 17))),
+            GuardPlan(archive_point((500, 163)), tuple(map(archive_point, ((500, 163), (500, 374)))),
+                      kind="dog", lane_x=800, lane_dot_ys=tuple(round(y * 1.6) for y in range(166, 380, 17))),
+            GuardPlan(archive_point((765, 171)), tuple(map(archive_point, ((765, 171), (765, 394)))),
+                      kind="archivist", lane_x=1224, lane_dot_ys=tuple(round(y * 1.6) for y in range(170, 395, 17))),
+        ),
+        rooms=ARCHIVE_ROOMS, doors=ARCHIVE_DOORS,
+        return_hubs=tuple(map(archive_point, (
+            (233, 147), (233, 410), (500, 148), (500, 389), (765, 147), (765, 410),
+            *((door.x + offset, (door.top + door.bottom) // 2)
+              for door in ARCHIVE_DOORS for offset in (-18, 18)),
+        ))),
+        dog_exit_zone=pg.Rect(archive_rect((457, 108, 543, 190))), background_color="#25201b",
     ),
 }
 

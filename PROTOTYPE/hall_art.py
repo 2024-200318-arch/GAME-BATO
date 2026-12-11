@@ -3,6 +3,25 @@ import pygame as pg
 
 import level_data as data
 
+DOOR_CELL = (144, 174)
+DOOR_PIVOT = (72, 155)
+DOOR_LEAF_HEIGHT = 112
+
+
+def door_artwork(closed, sheet, size):
+    """Scale both poses to the measured jamb and register the leaf at its hinge."""
+    width, height = size
+    closed = pg.transform.smoothscale(closed, (width, height)) if closed else None
+    cell_width, cell_height = DOOR_CELL
+    leaf_scale = height / DOOR_LEAF_HEIGHT
+    frame_size = (data.world_point((cell_width, 0))[0], round(cell_height * leaf_scale))
+    anchor = (data.world_point((DOOR_PIVOT[0], 0))[0], round(DOOR_PIVOT[1] * leaf_scale))
+    frames = () if sheet is None else tuple(
+        pg.transform.smoothscale(sheet.subsurface((x, 0, cell_width, cell_height)), frame_size)
+        for x in range(0, sheet.get_width(), cell_width)
+    )
+    return closed, frames, anchor
+
 
 def restore_floor_under_patrol_dots(floor):
     # The marks are baked into the source PNG. Reconstruct just the pixels
@@ -24,7 +43,6 @@ def hall_layers(source):
     floor = source.convert()
     restore_floor_under_patrol_dots(floor)
     floor = pg.transform.smoothscale(floor, data.SIZE)
-    openings = [pg.Rect(data.world_rect(door.bounds)) for door in data.DOORWAYS]
     layers = []
     for foreground in data.FOREGROUND:
         outline = [data.world_point(point) for point in foreground.outline]
@@ -33,8 +51,6 @@ def hall_layers(source):
         bounds = pg.Rect(x, y, right - x + 1, bottom - y + 1)
         mask = pg.Surface(bounds.size, pg.SRCALPHA)
         pg.draw.polygon(mask, "white", [(px - x, py - y) for px, py in outline])
-        for opening in openings:
-            mask.fill((0, 0, 0, 0), opening.move(-x, -y))
         layer = floor.subsurface(bounds).convert_alpha()
         layer.blit(mask, (0, 0), special_flags=pg.BLEND_RGBA_MULT)
         layers.append((data.world_point((0, foreground.front_y))[1], layer, bounds.topleft))

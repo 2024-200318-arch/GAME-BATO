@@ -17,6 +17,7 @@ from audio import (AudioManager, CHASE_TRACK, CUE_VOLUMES, GAMEPLAY_TRACK, LEVEL
 from gameplay import (DOG_CLOCKWISE_8, PATROL_RED, PATROL_WHITE, Guard, Hall,
                       heading_to_direction_8, vector_to_direction_8)
 from hearing import transmission
+from hud import PAUSE_CHARACTER, PAUSE_PANEL
 from level_result import LevelResult, ResultType
 import level_data as data
 from main import App
@@ -650,6 +651,10 @@ def verify_level_layout(app):
     assert playable.get_size() == data.ART_SIZE
     assert playable.get_at((767, 446)) == revised.get_at((767, 446))
     assert playable.get_at((480, 500)) != revised.get_at((480, 500))
+    for bounds in ((525, 416, 24, 80), (989, 416, 24, 80),
+                   (525, 707, 24, 80), (987, 707, 24, 80)):
+        assert pg.image.tobytes(playable.subsurface(bounds), "RGB") == pg.image.tobytes(
+            revised.subsurface(bounds), "RGB")
     navigation = hall.navigation
     reachable = navigation.reachable(data.SPAWN)
     assert reachable and all(body(point).collidelist(hall.solids) == -1 for point in reachable)
@@ -694,17 +699,43 @@ def verify_level_layout(app):
         else:
             raise AssertionError(room.name)
         door.update(2, ())
-        assert door.blocked and len(door.frames) == 9
+        assert door.blocked and len(door.open_frames) == 8
+        for frame in door.open_frames:
+            swing = frame.get_bounding_rect()
+            assert swing.width <= 54
+            if layout.side < 0:
+                assert swing.right <= door.anchor[0] + 5
+            else:
+                assert swing.left >= door.anchor[0] - 5
+        sealed_frame = door.closed_image
+        assert sealed_frame is not None
+        closed_bounds = sealed_frame.get_bounding_rect()
+        assert closed_bounds.width <= 25, (room.name, "Closed trim extends beyond the jamb", closed_bounds)
+        _, closed_image, closed_position = door.draw_layer(tuple)
+        assert closed_image is sealed_frame
+        assert pg.Rect(closed_position, sealed_frame.get_size()) == pg.Rect(data.world_rect(layout.closed_bounds))
+        center_y = closed_bounds.centery
+        assert all(sealed_frame.get_at((x, center_y)).a >= 224
+                   for x in range(closed_bounds.left + 4, closed_bounds.right - 4)), room.name
+        seal_x = door.closed_bounds.centerx - closed_position[0]
+        assert all(sealed_frame.get_at((seal_x, y - closed_position[1])).a >= 224
+                   for y in range(door.barrier.top + 2, door.barrier.bottom - 2)), room.name
         blocked = hall.solids + (door.barrier,)
         advance(origin, pg.Vector2(50, 0), blocked)
         assert origin.x < door.barrier.left and not can_see(origin, 0, target, blocked)
+        guard_probe = Guard(navigation)
+        guard_probe.position = target.copy()
+        guard_probe.steer(origin, data.CHASE_SPEED, 1, blocked, "guard_run")
+        assert guard_probe.position.x > door.barrier.right
         cone = pg.Surface((400, 400), pg.SRCALPHA)
         app.vision.draw(cone, (200, 200), origin, 0, "patrol", blocked)
         assert cone.get_at((200 + round(target.x - origin.x), 200)).a == 0
         door.update(data.DOOR_OPEN_TIME / 2, (origin,))
         assert door.blocked and 0 < door.progress < 1
+        assert door.draw_layer(tuple)[1] is not sealed_frame
         door.update(data.DOOR_OPEN_TIME, (target,))
         assert not door.blocked and can_see(origin, 0, target, hall.solids)
+        assert door.draw_layer(tuple)[1] is door.open_frames[-1]
         advance(origin, pg.Vector2(target.x - origin.x, 0), hall.solids)
         assert origin.distance_to(target) < .001
         door.update(5, (door.barrier.center,))
@@ -713,11 +744,14 @@ def verify_level_layout(app):
         assert door.blocked and 0 < door.progress < 1
         door.update(data.DOOR_OPEN_TIME, (origin,))
         assert not door.blocked
-        door.update(2, ())
-        assert door.progress == 0
+        door.update(data.DOOR_CLOSE_DELAY + data.DOOR_CLOSE_TIME, ())
+        assert door.progress == 0 and door.blocked
+        assert door.draw_layer(tuple)[1] is sealed_frame
+        assert not can_see(origin, 180, pg.Vector2(door.barrier.centerx - 25, origin.y),
+                           hall.solids + hall.door_blockers)
 
     guard = hall.guard
-    guard.position.update(data.world_point((565, 471)))
+    guard.position.update(data.world_point((585, 542)))
     target = pg.Vector2(data.PAGES["page_02"])
     hall.player.position.update(data.SPAWN)
     guard.state, guard.last_seen = "chase", target.copy()
@@ -1092,8 +1126,10 @@ def verify_successful_exits(app, save, key, mouse):
             if count == 1:
                 assert scene.result.precise_time == "00:05.19" and scene.result.qualification_score == 2
                 key(pg.K_RETURN)
-                assert isinstance(app.scene, Hall) and app.scene.level_id == "parking_lot"
+                assert app.scene.name == "story" and app.scene.story_level_id == "parking_lot"
                 pg.time.wait(185)
+                key(pg.K_s)
+                assert isinstance(app.scene, Hall) and app.scene.level_id == "parking_lot"
                 app.show("select")
             else:
                 key(pg.K_ESCAPE)
@@ -1104,6 +1140,8 @@ def verify_successful_exits(app, save, key, mouse):
             mouse(pg.MOUSEBUTTONDOWN, app.scene.buttons[1][2].center)
             while getattr(app.scene, "name", None) == "select" and app.scene.crawling_to is not None:
                 app.scene.update(0.05)
+            assert app.scene.name == "story" and app.scene.story_level_id == "parking_lot"
+            key(pg.K_s)
             assert isinstance(app.scene, Hall) and app.scene.level_id == "parking_lot"
             app.show("select")
     assert read_progress(save) == LevelProgress(True, False, 2, 5.19, 4)
@@ -1220,21 +1258,138 @@ def verify_results(app, save, result, key, mouse):
     point = disabled.buttons[2][2].center
     mouse(pg.MOUSEBUTTONDOWN, point)
     mouse(pg.MOUSEBUTTONUP, point)
-    assert isinstance(app.scene, Hall) and app.scene.level_id == "parking_lot"
+    assert app.scene.name == "story" and app.scene.story_level_id == "parking_lot"
     pg.time.wait(185)
+    key(pg.K_s)
+    assert isinstance(app.scene, Hall) and app.scene.level_id == "parking_lot"
     app.save_path = normal_path
     app.progress = app.saved_progress = read_progress(normal_path)
     app.show("select")
 
 
+def press_key(app, value):
+    app.handle(pg.event.Event(pg.KEYDOWN, key=value))
+    app.draw()
+
+
+def send_mouse(app, kind, point):
+    x, y = point
+    viewport = app.viewport()
+    width, height = app.canvas.get_size()
+    position = (round(viewport.x + x * viewport.width / width),
+                round(viewport.y + y * viewport.height / height))
+    app.handle(pg.event.Event(kind, button=1, pos=position))
+    app.draw()
+
+
+def verify_level_story(app, level_index, level_id, panel_count):
+    def click(point):
+        send_mouse(app, pg.MOUSEBUTTONDOWN, point)
+
+    def select_level():
+        app.show("select")
+        select = app.scene
+        assert select.is_level_unlocked(level_index)
+        click(select.buttons[level_index][2].center)
+        assert app.scene is select and select.crawling_to == level_index
+        for _ in range(120):
+            if app.scene is not select:
+                break
+            select.update(.05)
+        story = app.scene
+        assert story.name == "story" and story.story_level_id == level_id
+        assert story.story_step == story.story_slide == 0
+        return story
+
+    original_size = app.window.get_size()
+    try:
+        story = select_level()
+        app.window = pg.display.set_mode((620, 850), pg.RESIZABLE)
+        click(story.buttons[1][2].center)
+        assert app.scene.name == "select"
+        story = select_level()
+        app.window = pg.display.set_mode((1280, 570), pg.RESIZABLE)
+        click(story.buttons[0][2].center)
+        assert isinstance(app.scene, Hall) and app.scene.level_id == level_id
+    finally:
+        app.window = pg.display.set_mode(original_size, pg.RESIZABLE)
+
+    select_level()
+    verify_story_sequence(app, f"level_{level_index + 1}", panel_count, "Start Level", final_button=True)
+    assert isinstance(app.scene, Hall) and app.scene.level_id == level_id
+    print(f"PASS: {panel_count} {level_id} story panels, crawl, slide completion, Back, Skip Story, and Start Level")
+
+
+def verify_story_sequence(app, panel_dir, panel_count, final_label, *, final_button=False):
+    story = app.scene
+    assert len(story.story_art["foreground_cards"]) == panel_count
+    assert story.picture.width * 9 == story.picture.height * 16
+    panels = [
+        app.art.images[f"assets/story/{panel_dir}/panel_{number}.png"]
+        for number in range(1, panel_count + 1)
+    ]
+    assert all(panel is not None and panel.get_masks()[3] for panel in panels)
+    advance_keys = (pg.K_SPACE, pg.K_RETURN, pg.K_RIGHT, None)
+    for index in range(panel_count):
+        assert app.scene is story and story.story_step == index and story.story_slide == 0
+        final = index == panel_count - 1
+        prompt = story.story_prompt()
+        assert prompt.endswith(f"({index + 1}/{panel_count})")
+        assert prompt.startswith(final_label if final else "Click or press Space")
+        story.update(.10)
+        assert 0 < story.story_slide < 1
+        app.draw()
+        point = story.buttons[0][2].center if final and final_button else story.picture.center
+        send_mouse(app, pg.MOUSEBUTTONDOWN, point)
+        assert app.scene is story and story.story_step == index and story.story_slide == 1
+        advance_key = pg.K_RETURN if final else advance_keys[index % len(advance_keys)]
+        if advance_key is None:
+            send_mouse(app, pg.MOUSEBUTTONDOWN, story.picture.center)
+        else:
+            press_key(app, advance_key)
+
+
+def verify_archive_outro(app, victory):
+    def continue_from_result(result, button):
+        app.show_result(result)
+        scene = app.scene
+        scene.update(scene.finish)
+        point = scene.buttons[button][2].center
+        send_mouse(app, pg.MOUSEBUTTONDOWN, point)
+        send_mouse(app, pg.MOUSEBUTTONUP, point)
+        assert app.scene.name == "outro"
+        assert app.scene.story_step == app.scene.story_slide == 0
+        assert len(app.scene.story_art["stack_slots"]) == 4
+        pg.time.wait(185)
+
+    original_size = app.window.get_size()
+    try:
+        continue_from_result(victory, 2)
+        app.window = pg.display.set_mode((1280, 570), pg.RESIZABLE)
+        verify_story_sequence(app, "level_3_outro", 6, "Back to Level Select")
+        assert app.scene.name == "select"
+        for index in (3, 4):
+            select = app.scene
+            assert not select.is_level_unlocked(index)
+            send_mouse(app, pg.MOUSEBUTTONDOWN, select.buttons[index][2].center)
+            assert app.scene is select and "Coming Soon" in select.feedback
+
+        success = LevelResult(victory.level_id, victory.elapsed_seconds, frozenset(),
+                              victory.required_document_ids, False)
+        assert success.result_type is ResultType.SUCCESS
+        for result_button, story_button in ((0, 0), (2, 1)):
+            continue_from_result(success, result_button)
+            app.window = pg.display.set_mode((620, 850), pg.RESIZABLE)
+            send_mouse(app, pg.MOUSEBUTTONDOWN, app.scene.buttons[story_button][2].center)
+            assert app.scene.name == "select"
+    finally:
+        app.window = pg.display.set_mode(original_size, pg.RESIZABLE)
+    print("PASS: Archive victory outro panels, Next and Menu, resized controls, Skip, Back, and locked future levels")
+
+
 def verify_level_2(app, key, mouse):
     """Verify Level 2 (Parking Lot) map, collisions, 6-room fog, pickups, 2 guards, and flow."""
-    app.show("select")
-    assert app.completed and app.scene.is_level_unlocked(1)
-    mouse(pg.MOUSEBUTTONDOWN, app.scene.buttons[1][2].center)
-    assert app.scene.crawling_to == 1
-    while getattr(app.scene, "name", None) == "select" and app.scene.crawling_to is not None:
-        app.scene.update(0.05)
+    verify_level_story(app, 1, "parking_lot", 6)
     hall = app.scene
     assert isinstance(hall, Hall) and hall.level_id == "parking_lot"
     assert app.audio.music_state is MusicState.GAMEPLAY and app.audio.intro is not None
@@ -1332,7 +1487,7 @@ def verify_level_2(app, key, mouse):
     assert fresh.dog is not None and fresh.dog.is_dog and fresh.dog is fresh.guards[1]
     assert not hasattr(fresh.dog, "bob_offset"), "Synthetic vertical trot bob must be removed"
     assert fresh.dog_anims is not None and set(fresh.dog_anims) == {"idle", "walk", "run"}
-    assert fresh.dog_caught_art is not None and len(fresh.dog_smoke) == 3
+    assert fresh.capture_effect_art is not None and len(fresh.capture_smoke) == 3
     for clip_name, expected_frames in (("idle", 1), ("walk", 4), ("run", 4)):
         clip_map = fresh.dog_anims[clip_name]
         assert set(clip_map) == expected_dirs
@@ -1432,11 +1587,8 @@ def verify_level_2(app, key, mouse):
     res = app.scene
     assert res.name == "perfect" and res.result.level_id == "parking_lot"
     res.update(res.finish)
-    # Next on Level 2 displays Coming Soon (Level 3 not yet built), and Retry restarts Level 2.
-    next_pt = res.buttons[2][2].center
-    mouse(pg.MOUSEBUTTONDOWN, next_pt)
-    mouse(pg.MOUSEBUTTONUP, next_pt)
-    assert app.scene is res and res.feedback_until > res.elapsed
+    assert app.progress.parking_completed and read_progress(app.save_path).parking_completed
+    # Retry stays in Parking Lot even after Records Archive unlocks.
     retry_pt = res.buttons[1][2].center
     mouse(pg.MOUSEBUTTONDOWN, retry_pt)
     mouse(pg.MOUSEBUTTONUP, retry_pt)
@@ -1450,7 +1602,7 @@ def verify_level_2(app, key, mouse):
     lot2.dog.sync_animation(0.24)
     assert lot2.dog.anim_state == "run" and lot2.dog.frame_index == 3
     app.pause(lot2)
-    assert lot2.paused and lot2.dog.frame_index == 0 and not lot2.dog_smoke_puffs
+    assert lot2.paused and lot2.dog.frame_index == 0 and not lot2.capture_smoke_puffs
     app.draw()  # Paused dog renders cleanly in 8-dir idle pose
     app.scene = lot2
     lot2.paused = False
@@ -1460,7 +1612,7 @@ def verify_level_2(app, key, mouse):
     lot2.player.position.update(454, 346)
     lot2.update(0.02, Keys())
     assert lot2.outcome == "caught" and lot2.captor is lot2.dog
-    assert lot2.dog_caught_active and 10 <= len(lot2.dog_smoke_puffs) <= 14
+    assert lot2.capture_effect_active and 10 <= len(lot2.capture_smoke_puffs) <= 14
     frozen_player = lot2.player.position.copy()
     lot2.update(0.16, Keys((pg.K_d, pg.K_LSHIFT)))
     assert app.scene is lot2 and lot2.player.position == frozen_player
@@ -1468,8 +1620,8 @@ def verify_level_2(app, key, mouse):
     lot2.update(0.55, Keys())
     assert app.scene is lot2
     app.draw()
-    lot2.update(data.DOG_CAUGHT_SECONDS, Keys())
-    assert not lot2.dog_smoke_puffs
+    lot2.update(data.CAPTURE_EFFECT_SECONDS, Keys())
+    assert not lot2.capture_smoke_puffs
     failed = app.scene
     assert failed.name == "failed" and failed.result.level_id == "parking_lot"
     failed.update(failed.finish)
@@ -1478,7 +1630,7 @@ def verify_level_2(app, key, mouse):
     mouse(pg.MOUSEBUTTONUP, retry_failed)
     restarted_lot = app.scene
     assert isinstance(restarted_lot, Hall) and restarted_lot.level_id == "parking_lot"
-    assert not restarted_lot.dog_caught_active and not restarted_lot.dog_smoke_puffs
+    assert not restarted_lot.capture_effect_active and not restarted_lot.capture_smoke_puffs
     assert restarted_lot.dog.position == pg.Vector2(data.PARKING_DOG_SPAWN)
     assert restarted_lot.dog.state == "idle" and restarted_lot.dog.anim_state == "idle"
     assert restarted_lot.dog.direction == "UP" and restarted_lot.dog.vision_heading == 270
@@ -1486,14 +1638,163 @@ def verify_level_2(app, key, mouse):
     assert restarted_lot.dog.search_timer == 0.0 and not restarted_lot.dog.chase_path
 
     # Explicit in-place reset_dog_state also clears active smoke particles and resets dog timers/animations.
-    restarted_lot.start_dog_caught_effect((450, 344))
+    restarted_lot.start_capture_effect((450, 344))
     restarted_lot.dog.state = "chase"
     restarted_lot.dog.sync_animation(0.16)
     restarted_lot.reset_dog_state()
-    assert not restarted_lot.dog_caught_active and not restarted_lot.dog_smoke_puffs
+    assert not restarted_lot.capture_effect_active and not restarted_lot.capture_smoke_puffs
     assert restarted_lot.dog.state == "idle" and restarted_lot.dog.anim_state == "idle" and restarted_lot.dog.frame_index == 0
+
+    app.show_result(res.result)
+    app.scene.update(app.scene.finish)
+    app.scene.activate(2)
+    assert app.scene.name == "story" and app.scene.story_level_id == "records_archive"
+    pg.time.wait(185)
+    key(pg.K_s)
+    assert isinstance(app.scene, Hall) and app.scene.level_id == "records_archive"
     app.show("select")
     pg.time.wait(185)
+
+
+def verify_archive(app):
+    from collections import deque
+
+    app.show("select")
+    assert not app.scene.is_level_unlocked(2)
+    lot = Hall(app, level_id="parking_lot")
+    lot.player.position.update(lot.config.exit)
+    lot.interact()
+    app.show("select")
+    select = app.scene
+    assert select.is_level_unlocked(2) and read_progress(app.save_path).parking_completed
+    verify_level_story(app, 2, "records_archive", 8)
+    hall = app.scene
+    assert isinstance(hall, Hall) and hall.level_id == "records_archive"
+    assert hall.map.get_size() == data.ARCHIVE_SIZE and hall.player.position == data.ARCHIVE_SPAWN
+    assert len(hall.documents) == 8 and len(hall.rooms) == len(hall.doors) == 6
+    assert hall.room_alphas == [255.0] * 6
+    assert hall.dog_anims is not None and all(len(poses) == 8 for poses in hall.dog_anims.values())
+    assert hall.capture_effect_art is not None and len(hall.capture_smoke) == 3
+    assert hall.archivist in hall.guards and len(hall.guards) == 3
+    assert all(len(directions) == 8 for directions in hall.archivist_animation.values())
+    for mode, count in (("idle", 1), ("walk", 4), ("run", 4)):
+        for poses in hall.archivist_animation[mode]:
+            assert len(poses) == count
+            assert all(pose.get_height() == 65 and pose.get_masks()[3] for pose in poses)
+    assert pg.image.tobytes(hall.archivist_animation["idle"][6][0], "RGBA") == pg.image.tobytes(
+        hall.archivist_animation["walk"][6][0], "RGBA"
+    )
+
+    # Flood the level with open doors using the actual actor footprint.
+    start = data.ARCHIVE_SPAWN
+    assert hall.footprint(start).collidelist(hall.solids) < 0
+    pending, reachable = deque([start]), {start}
+    while pending:
+        x, y = pending.popleft()
+        for point in ((x + 4, y), (x - 4, y), (x, y + 4), (x, y - 4)):
+            if point not in reachable and hall.footprint(point).collidelist(hall.solids) < 0:
+                reachable.add(point)
+                pending.append(point)
+    for point in (*hall.documents.values(), hall.config.exit):
+        assert hall.footprint(point).collidelist(hall.solids) < 0
+        assert any((point[0] + dx, point[1] + dy) in reachable
+                   for dx in range(-3, 4) for dy in range(-3, 4)), point
+    for point in ((80, 65), (300, 70), (680, 65), (935, 68), (291, 227), (448, 225), (500, 415)):
+        assert hall.footprint(data.archive_point(point)).collidelist(hall.solids) >= 0
+    for door in hall.doors:
+        x, y = door.barrier.center
+        assert door.blocked and not can_see(pg.Vector2(x - 28, y), 0, pg.Vector2(x + 28, y), (door.barrier,))
+        door.update(data.DOOR_OPEN_TIME, ((x, y),))
+        assert not door.blocked
+        door.update(data.DOOR_CLOSE_DELAY + data.DOOR_CLOSE_TIME, ())
+        assert door.blocked
+    assert not can_see(pg.Vector2(data.archive_point((233, 233))), 0,
+                       pg.Vector2(data.archive_point((328, 233))), hall.solids)
+    start_lane, center_lane = map(data.archive_point, ((233, 315), (500, 330)))
+    route = hall.nav_grid.find_path(start_lane, center_lane)
+    assert len(route) > 2 and all(hall.footprint(point).collidelist(hall.solids) < 0 for point in route)
+
+    for captor in hall.guards:
+        assert len(captor.forward_lane_dots()) == 4
+        for _ in range(230):
+            captor.update(.05, pg.Vector2(start), hall.solids, hall.nav_grid)
+            assert abs(captor.position.x - captor.lane_x) < 1
+            if captor.position.distance_to(captor.patrol[1]) < 3 and captor.state == "idle":
+                break
+        else:
+            raise AssertionError("Captor did not reach the other end of its Archive lane")
+
+    folder = hall.hud.folder
+    assert folder.count == 0
+    for count, point in enumerate(hall.documents.values(), 1):
+        hall.player.position.update(point)
+        hall.update(.01, Keys())
+        assert folder.count == count and folder.target == count / 8
+    hall.update(.01, Keys())
+    assert hall.pages == set(data.ARCHIVE_PAGES)
+    app.pause(hall, "bag")
+    slots = app.scene.bag_slots()
+    assert len(slots) == 8 and len({slot.topleft for _, slot in slots}) == 8
+    assert all(slot.bottom < app.scene.buttons[0][2].top for _, slot in slots)
+    app.draw()
+    app.resume(hall)
+
+    hall.player.position.update(hall.config.exit)
+    for state in ("idle", "patrol", "chase"):
+        hall.dog.position.update(hall.dog.patrol[0])
+        hall.dog.state = state
+        hall.interact()
+        assert hall.exit_guarded and hall.result is None
+    hall.dog.position.update(hall.dog.patrol[1])
+    assert not hall.exit_guarded
+    assert LevelResult(hall.level_id, 1, tuple(hall.pages)[:-1], tuple(hall.pages), False).result_type is ResultType.SUCCESS
+    hall.interact()
+    assert hall.result.perfect_result and hall.result.formatted_documents == "8/8"
+    hall.update(app.art.duration("victory") + .1, Keys())
+    assert app.scene.name == "perfect" and app.scene.passed[2]
+    assert read_progress(app.save_path).archive_highest_document_count == 8
+    verify_archive_outro(app, hall.result)
+    app.show_result(hall.result)
+    app.scene.update(app.scene.finish)
+    app.scene.activate(1)
+    retry = app.scene
+    assert retry.level_id == "records_archive" and retry.elapsed == 0 and not retry.pages
+    assert retry.hud.folder.count == 0 and retry.player.position == data.ARCHIVE_SPAWN
+    assert retry.dog.position == retry.dog.patrol[0] and all(door.blocked for door in retry.doors)
+    archivist = retry.archivist
+    assert archivist.position == archivist.patrol[0] and archivist.state == "idle"
+    assert archivist.vision_heading == 90 and archivist.anim_age == 0 and not archivist.chase_path
+    archivist.position.update(data.archive_point((765, 285)))
+    retry.player.position.update(data.archive_point((765, 357)))
+    retry.update(.01, Keys())
+    assert archivist.state == "suspicious"
+    retry.update(data.SUSPICION_SECONDS + .01, Keys())
+    assert archivist.state == "chase"
+    retry.update(.05, Keys())
+    assert archivist.is_moving and archivist.anim_age > 0
+    hidden = pg.Vector2(data.archive_point((500, 330)))
+    route = archivist.plan_path(hidden, retry.solids, retry.nav_grid)
+    assert len(route) > 2 and all(retry.footprint(point).collidelist(retry.solids) < 0 for point in route)
+    shelf_ray_start, shelf_ray_end = (pg.Vector2(data.archive_point(point)) for point in ((765, 275), (685, 275)))
+    assert not can_see(shelf_ray_start, 180, shelf_ray_end, retry.solids)
+    states = set()
+    for _ in range(250):
+        archivist.update(.05, hidden, retry.solids, retry.nav_grid)
+        states.add(archivist.state)
+        if "return" in states and archivist.state == "idle":
+            break
+    assert {"search", "return", "idle"} <= states and abs(archivist.position.x - archivist.lane_x) < 1
+    retry.player.position.update(archivist.position)
+    retry.update(0, Keys())
+    assert app.scene is retry and retry.outcome == "caught" and retry.captor is archivist
+    app.draw()
+    assert retry.capture_effect_active and retry.capture_smoke_puffs
+    retry.update(data.CAPTURE_EFFECT_SECONDS + .1, Keys())
+    assert app.scene.name == "failed" and app.scene.result.level_id == "records_archive"
+    app.scene.update(app.scene.finish)
+    app.scene.activate(1)
+    assert app.scene.archivist.position == archivist.patrol[0] and app.scene.archivist.state == "idle"
+    print("PASS: Records Archive navigation, six doors, three patrols, Archivist chase and capture, guarded exit, save, and retry")
 
 
 def verify_ui_transparency(app):
@@ -1521,8 +1822,8 @@ def verify_ui_transparency(app):
         assert_clean_srcalpha(surf, f"controls.cooldown_Shift[{idx}]")
 
     dog_lot = Hall(app, level_id="parking_lot")
-    assert_clean_srcalpha(dog_lot.dog_caught_art[0], "dog.caught_effect")
-    for idx, puff in enumerate(dog_lot.dog_smoke):
+    assert_clean_srcalpha(dog_lot.capture_effect_art[0], "dog.caught_effect")
+    for idx, puff in enumerate(dog_lot.capture_smoke):
         assert_clean_srcalpha(puff, f"dog.smoke_template[{idx}]")
     for clip_name, dir_map in dog_lot.dog_anims.items():
         for dir_name, frames in dir_map.items():
@@ -1563,6 +1864,94 @@ def verify_ui_transparency(app):
     app.scene = previous
 
 
+def verify_shared_capture_effect(app):
+    for level_id in data.LEVEL_CONFIGS:
+        app.show("gameplay", level_id)
+        for guard_index in range(len(app.scene.guards)):
+            hall = app.scene
+            guard = hall.guards[guard_index]
+            hall.player.position.update(guard.position)
+            hall.advance_clock(2500)
+            hall.update(0, Keys())
+
+            assert hall.captor is guard and hall.outcome == "caught"
+            assert hall.capture_effect_active and hall.capture_effect_art is not None
+            assert hall.capture_smoke_puffs and hall.capture_effect_point == hall.player.position
+            hall.update(.25, Keys((pg.K_d,)))
+            assert app.scene is hall and hall.capture_effect_age == .25
+            assert hall.player.position == hall.capture_effect_point and hall.elapsed == 2.5
+            with patch.object(hall, "draw_capture_effect", wraps=hall.draw_capture_effect) as draw_effect:
+                app.draw()
+                draw_effect.assert_called_once()
+
+            hall.update(max(app.art.duration("caught"), data.CAPTURE_EFFECT_SECONDS), Keys())
+            assert app.scene.name == "failed" and app.scene.result is hall.result
+            assert not hall.capture_effect_active and not hall.capture_smoke_puffs
+            app.scene.update(app.scene.finish)
+            app.scene.activate(1)
+            retry = app.scene
+            assert retry.level_id == level_id and retry.result is None
+            assert not retry.capture_effect_active and not retry.capture_smoke_puffs
+    print("PASS: every captor triggers the shared capture effect, frozen mission, FAILED, and clean Retry")
+
+
+def verify_pause_overlay(app):
+    art = app.hud_art.pause
+    for path in (PAUSE_PANEL, PAUSE_CHARACTER):
+        source = app.art.load(path)
+        assert source is not None and source.get_masks()[3] and source.get_colorkey() is None
+    assert art.character is not None
+    start, start_alpha = art.entrance(0)
+    middle, middle_alpha = art.entrance(.06)
+    settled, settled_alpha = art.entrance(.15)
+    assert start.width < middle.width < settled.width and start_alpha < middle_alpha < settled_alpha == 255
+
+    original_size = app.window.get_size()
+    try:
+        for level, size in zip(("senate_hall", "parking_lot", "records_archive"),
+                               ((960, 640), (1280, 570), (620, 850))):
+            app.window = pg.display.set_mode(size, pg.RESIZABLE)
+            app.show("gameplay", level)
+            hall = app.scene
+            actor_state = [(actor.position.xy, actor.vision_heading, actor.vision_state) for actor in hall.guards]
+            player_position, mission_time = hall.player.position.xy, hall.elapsed
+            press_key(app, pg.K_ESCAPE)
+            pause = app.scene
+            assert pause.name == "pause" and hall.paused and pause.index == 0 and pause.keyboard_focused
+            pause.update(.06)
+            app.draw()
+            hall.update(.5, Keys((pg.K_d,)))
+            assert hall.player.position == player_position and hall.elapsed == mission_time
+            assert actor_state == [(actor.position.xy, actor.vision_heading, actor.vision_state) for actor in hall.guards]
+            press_key(app, pg.K_s)
+            assert pause.index == 1
+            press_key(app, pg.K_w)
+            assert pause.index == 0
+            press_key(app, pg.K_SPACE)
+            assert app.scene is hall and not hall.paused
+
+            press_key(app, pg.K_ESCAPE)
+            press_key(app, pg.K_DOWN)
+            press_key(app, pg.K_RETURN)
+            assert app.scene is not hall and app.scene.level_id == level and app.scene.elapsed == 0
+            hall = app.scene
+
+            for button_index, destination in ((2, "select"), (3, "landing")):
+                if app.scene is not hall:
+                    app.show("gameplay", level)
+                    hall = app.scene
+                press_key(app, pg.K_ESCAPE)
+                app.scene.update(.15)
+                point = app.scene.buttons[button_index][2].center
+                send_mouse(app, pg.MOUSEMOTION, point)
+                assert app.scene.hovered == button_index and not app.scene.keyboard_focused
+                send_mouse(app, pg.MOUSEBUTTONDOWN, point)
+                assert app.scene.name == destination
+    finally:
+        app.window = pg.display.set_mode(original_size, pg.RESIZABLE)
+    print("PASS: Pause artwork, pop-in, frozen gameplay, and all four controls across three levels and window sizes")
+
+
 def verify(save):
     verify_qualifications()
     legacy = save.with_name("legacy.json")
@@ -1580,16 +1969,10 @@ def verify(save):
     verify_ui_transparency(app)
 
     def key(value):
-        app.handle(pg.event.Event(pg.KEYDOWN, key=value))
-        app.draw()
+        press_key(app, value)
 
     def mouse(kind, point):
-        x, y = point
-        viewport = app.viewport()
-        position = (round(viewport.x + x * viewport.width / 960),
-                    round(viewport.y + y * viewport.height / 640))
-        app.handle(pg.event.Event(kind, button=1, pos=position))
-        app.draw()
+        send_mouse(app, kind, point)
 
     def click(index):
         mouse(pg.MOUSEBUTTONDOWN, app.scene.buttons[index][2].center)
@@ -1606,12 +1989,16 @@ def verify(save):
         assert app.scene.name == "select"
         for index in range(1, 5):
             click(index)
-            assert app.scene.feedback == "Complete the previous level first."
+            if index < 3:
+                assert app.scene.feedback == "Complete the previous level first."
+            else:
+                assert "Coming Soon" in app.scene.feedback
         click(5)
         assert app.scene.name == "landing"
     key(pg.K_SPACE)
     key(pg.K_RETURN)
     assert app.scene.name == "story"
+    assert app.scene.story_level_id == "senate_hall" and len(app.scene.story_art["foreground_cards"]) == 4
     key(pg.K_ESCAPE)
     assert app.scene.name == "select"
     click(0)
@@ -1710,10 +2097,10 @@ def verify(save):
     # Traverse actual collision geometry using movement keys and run speed.
     # The guard remains active throughout the route.
     route = tuple(map(data.world_point, (
-        (901, 829), (1082, 829), (1082, 900), (1302, 902),
-        (1082, 900), (1082, 829), (767, 829), (767, 500),
-        (590, 480), (350, 480), (345, 535), (350, 480), (590, 480),
-        (643, 480), (643, 210), (318, 210), (318, 190), (318, 210), (978, 215), (1227, 218),
+        (901, 862), (1082, 862), (1082, 900), (1302, 902),
+        (1082, 900), (1082, 862), (767, 862), (767, 545),
+        (590, 545), (350, 545), (345, 535), (350, 545), (590, 545),
+        (732, 545), (732, 210), (318, 210), (318, 190), (318, 210), (978, 215), (1227, 218),
         (980, 215), (768, 190), (767, 145),
     )))
     for x, y in route:
@@ -1781,6 +2168,10 @@ def verify(save):
     rating_save = save.with_name("ratings.json")
     app = App(rating_save)
     verify_successful_exits(app, rating_save, key, mouse)
+    archive_save = save.with_name("archive.json")
+    verify_archive(App(archive_save))
+    verify_pause_overlay(App(save.with_name("pause.json")))
+    verify_shared_capture_effect(App(save.with_name("capture.json")))
     print("PASS: 19 shared audio cues, mission lifecycle, results, qualifications, best records, HUD, sprint, and vision")
 
 

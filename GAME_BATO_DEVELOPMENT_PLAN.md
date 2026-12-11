@@ -12,7 +12,7 @@ Start → Level Select → Senate Hall story → Gameplay → Use the exit → E
 | --- | --- |
 | Senate Hall | Playable first-level prototype |
 | Parking Lot | Playable after a Senate Hall escape |
-| Records Archive | Reserved |
+| Records Archive | Stage 1 playable after a Parking Lot escape |
 | Committee Wing | Reserved |
 | Service Exit | Reserved |
 
@@ -55,12 +55,12 @@ Use one issue per deliverable, search existing issues first, and put acceptance 
 
 | Priority | Area | Proposed issue and acceptance checks |
 | --- | --- | --- |
-| High | Level design | **Build Records Archive.** Use the supplied map and character artwork to add playable geometry and progression. |
+| High | Level design | **Continue Records Archive.** Stage 1 covers map collision, six rooms, the guarded exit, and eight pickups. |
 | High | QA | **Verify a clean macOS installation.** Launch from a clean checkout, collect all four pages, confirm input and resizing, and record the tested OS and Python versions. |
 | Medium | UI and assets | **Replace temporary title, level-map, and story layouts.** Integrate approved art and verify click hitboxes, keyboard navigation, and readability across supported sizes. |
 | Medium | Player and captor | **Review directional animation alignment.** Verify cardinal and diagonal fallbacks, world-depth sorting, frame anchors, and pause and retry transitions. |
 | Medium | Mission system | **Exercise edge cases for level objectives.** Verify duplicate pickups, failed replays, save fallback, and progression from the next level once it exists. Extend automated coverage for newly introduced behavior. |
-| Low | Project integration | **Plan Records Archive, Committee Wing, and Service Exit.** Define an approved map and objective for each before starting implementation. |
+| Low | Project integration | **Plan Committee Wing and Service Exit.** Define an approved map and objective for each before starting implementation. |
 
 ## Asset and release practice
 
