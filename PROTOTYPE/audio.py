@@ -50,6 +50,10 @@ STEP_CUTS = {
 }
 
 
+STEP_PEAK_TARGET = {"footstep_stealth": 10 ** (-5.5 / 20), "footstep_sprint": 10 ** (-2.5 / 20)}
+MAX_STEP_BOOST = 10 ** (12 / 20)
+
+
 class MusicState(Enum):
     MENU = auto()
     GAMEPLAY = auto()
@@ -62,12 +66,24 @@ def approach(current, goal, delta):
     return current + max(-delta, min(delta, goal - current))
 
 
-def split_steps(sound, cuts):
+def split_steps(sound, cuts, peak_target):
     rate, sample_size, channels = pg.mixer.get_init()
     frame_size = channels * abs(sample_size) // 8
     pcm = sound.get_raw()
     ends = [round(second * rate) * frame_size for second in cuts]
-    return [pg.mixer.Sound(buffer=pcm[start:end]) for start, end in zip(ends, ends[1:]) if start < len(pcm)]
+    clips = []
+    for start, end in zip(ends, ends[1:]):
+        if start >= len(pcm):
+            break
+        step = pcm[start:end]
+        if sample_size == -16:
+            samples = array("h", step)
+            peak = max(map(abs, samples), default=0)
+            if peak:
+                gain = min(MAX_STEP_BOOST, peak_target * 32767 / peak)
+                step = array("h", (round(sample * gain) for sample in samples)).tobytes()
+        clips.append(pg.mixer.Sound(buffer=step))
+    return clips
 
 
 class AudioManager:
@@ -117,7 +133,7 @@ class AudioManager:
             source = directory / f"{cue}.wav" if cue == LEVEL_START else directory / "official" / f"{cue}.wav"
             try:
                 sound = pg.mixer.Sound(str(source))
-                clips = split_steps(sound, STEP_CUTS[cue]) if cue in STEP_CUTS else [sound]
+                clips = split_steps(sound, STEP_CUTS[cue], STEP_PEAK_TARGET[cue]) if cue in STEP_CUTS else [sound]
             except (OSError, pg.error):
                 continue
             for clip in clips:

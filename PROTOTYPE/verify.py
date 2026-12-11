@@ -40,11 +40,14 @@ def verify_audio_events(app):
         assert all(clip.get_length() > 0 and abs(clip.get_volume() - gain) <= 1 / 128
                    for clip in audio.clips[cue])
     assert len(audio.clips["footstep_stealth"]) == 8 and len(audio.clips["footstep_sprint"]) == 13
-    for cue, gain in (("footstep_stealth", .85), ("footstep_sprint", 1.0)):
+    for cue, gain, quietest, ceiling in (
+        ("footstep_stealth", .85, -8, -5.5),
+        ("footstep_sprint", 1.0, -7, -2.5),
+    ):
         assert CUE_VOLUMES[cue] == gain
-        samples = (array("h", clip.get_raw()) for clip in audio.clips[cue])
-        peak = max(abs(sample) for clip in samples for sample in clip) / 32768
-        assert 10 ** (-9 / 20) <= peak <= 10 ** (-1 / 20), (cue, peak)
+        for clip in audio.clips[cue]:
+            peak = max(map(abs, array("h", clip.get_raw()))) / 32768
+            assert 10 ** (quietest / 20) <= peak <= 10 ** (ceiling / 20), (cue, peak)
     distant = audio.play("door_open", distance=230)
     assert distant.get_busy() and distant.get_volume() == .5
     assert audio.play("door_open", distance=230) is distant
