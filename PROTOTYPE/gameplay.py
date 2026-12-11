@@ -1360,7 +1360,10 @@ class Hall:
                 guard.update(dt, self.player.position, self.solids, doors, noises=self.noises, walls=self.walls)
             else:
                 guard.update(dt, self.player.position, solids, self.nav_grid)
-            self.app.audio.captor_transition(previous_state, guard.state, custom_alert=guard is self.archivist)
+            self.app.audio.captor_transition(
+                previous_state, guard.state, custom_alert=guard is self.archivist,
+                is_dog=getattr(guard, "is_dog", False),
+            )
             if player_rect.colliderect(self.footprint(guard.position)):
                 self.finish_attempt(was_caught=True, captor=guard)
                 return

@@ -12,10 +12,10 @@ os.environ.setdefault("SDL_AUDIODRIVER", "dummy")
 import pygame as pg
 
 from assets import MAP, PARKING, PLAYABLE_MAP, REVISED_MAP
-from audio import (AudioManager, CHASE_MUSIC_GAIN, CHASE_TRACK, CUE_VOLUMES, GAMEPLAY_MUSIC_GAIN,
-                   GAMEPLAY_TRACK, LEVEL_START, MENU_MUSIC_GAIN, MENU_TRACK, MIX_PEAK_CEILING,
-                   MUSIC_DUCK, MUSIC_FADE_SECONDS, MUSIC_RESTORE_SECONDS, MusicState, RED_ALERT,
-                   STANDARD_CAPTOR_ALERT)
+from audio import (ALERT_MUSIC_DUCK, AudioManager, CHASE_MUSIC_GAIN, CHASE_TRACK, CUE_VOLUMES,
+                   DOG_RED_ALERT, GAMEPLAY_MUSIC_GAIN, GAMEPLAY_TRACK, LEVEL_START, MENU_MUSIC_GAIN,
+                   MENU_TRACK, MIX_PEAK_CEILING, MUSIC_DUCK, MUSIC_FADE_SECONDS,
+                   MUSIC_RESTORE_SECONDS, MusicState, RED_ALERT, STANDARD_CAPTOR_ALERT)
 from gameplay import (DOG_CLOCKWISE_8, PATROL_RED, PATROL_WHITE, Guard, Hall,
                       heading_to_direction_8, vector_to_direction_8)
 from hearing import transmission
@@ -326,16 +326,16 @@ def verify_immediate_red_alert(app):
         audio.captor_transition("suspicious", "chase")
         assert audio.channels["captor"].get_sound() is audio.clips[STANDARD_CAPTOR_ALERT][0]
         audio.captor_transition("search", "chase", custom_alert=True)
-        assert requests() == 1 and not audio.red_alert_pending
+        assert requests() == 1 and not audio.alerts_pending
         audio.update(0)
         audio.captor_transition("chase", "chase", custom_alert=True)
         assert requests() == 1
         audio.captor_transition("chase", "search", custom_alert=True)
         audio.captor_transition("search", "chase", custom_alert=True)
-        assert requests() == 1 and audio.red_alert_pending
+        assert requests() == 1 and RED_ALERT in audio.alerts_pending
         alert.stop()  # Advance past the first clip without delaying the suite.
         audio.update(0)
-        assert requests() == 2 and alert.get_sound() is clip and not audio.red_alert_pending
+        assert requests() == 2 and alert.get_sound() is clip and not audio.alerts_pending
 
         app.show("gameplay", "records_archive")
         hall = app.scene
@@ -367,6 +367,70 @@ def verify_immediate_red_alert(app):
         audio.toggle_mute()
     app.show("landing", "senate_hall")
     print("PASS: Archivist-only custom alert, standard guard cue, reacquisition, capture, and mute")
+
+
+def verify_dog_red_alert(app):
+    audio = app.audio
+    bark = audio.channels["dog_alert"]
+    human = audio.channels["red_alert"]
+    step = audio.channels["step"]
+    clip = audio.clips[DOG_RED_ALERT][0]
+    source = Path(__file__).resolve().parent / "AUDIO" / "SFX" / "official" / f"{DOG_RED_ALERT}.wav"
+    assert abs(clip.get_length() - .864) < .001 and clip.get_volume() == 1
+    assert clip.get_raw() == pg.mixer.Sound(str(source)).get_raw()
+
+    app.show("gameplay", "parking_lot")
+    hall, dog = app.scene, app.scene.dog
+    audio.intro[0].stop()
+    dog.position.update(278, 420)
+    dog.vision_heading = 270
+    dog.state = "patrol"
+    assert not bark.get_busy()
+    hall.player.position.update(278, 300)
+    hall.update(.02, Keys())
+    assert dog.vision_state == "suspicious" and not bark.get_busy()
+
+    with patch.object(audio, "play", wraps=audio.play) as play:
+        def bark_requests():
+            return sum(call.args == (DOG_RED_ALERT,) for call in play.call_args_list)
+
+        audio.captor_transition("suspicious", "chase", custom_alert=True)
+        audio.update_footsteps(.05, 0)
+        step_clip = step.get_sound()
+        hall.update(data.DOG_ALERT_SECONDS + .02, Keys())
+        assert dog.vision_state == "chase" and audio.music_state is MusicState.CHASE
+        assert hall.result is None and bark.get_sound() is clip and bark_requests() == 1
+        assert human.get_sound() is audio.clips[RED_ALERT][0] and step.get_sound() is step_clip
+        assert step.get_volume() == 1 and min(bark.get_volume(), human.get_volume()) > 0
+        peak = sum(audio.clip_output_peaks[channel.get_sound()] * channel.get_volume()
+                   for channel in (bark, human, step))
+        assert peak + audio.music_output_gain <= MIX_PEAK_CEILING
+        assert audio.music_gain <= ALERT_MUSIC_DUCK
+
+        audio.captor_transition("search", "chase", is_dog=True)
+        assert bark_requests() == 1 and DOG_RED_ALERT not in audio.alerts_pending
+        audio.update(0)
+        audio.captor_transition("chase", "chase", is_dog=True)
+        assert bark_requests() == 1
+        audio.captor_transition("chase", "search", is_dog=True)
+        audio.captor_transition("search", "chase", is_dog=True)
+        assert bark_requests() == 1 and DOG_RED_ALERT in audio.alerts_pending
+        bark.stop()
+        audio.update(0)
+        assert bark.get_sound() is clip and bark_requests() == 2
+
+        hall.player.position.update(dog.position)
+        hall.update(0, Keys())
+        assert hall.captor is dog and bark.get_sound() is clip and bark_requests() == 2
+        app.restart_level()
+        assert not bark.get_busy() and not human.get_busy() and not audio.alerts_pending
+
+        audio.toggle_mute()
+        audio.captor_transition("suspicious", "chase", is_dog=True)
+        assert not bark.get_busy() and audio.music_state is MusicState.CHASE
+        audio.toggle_mute()
+    app.show("landing", "senate_hall")
+    print("PASS: dog bark on chase, separate human and footstep channels, reacquisition, capture, mute, restart")
 
 
 def verify_level_start(app):
@@ -2049,6 +2113,7 @@ def verify(save):
     verify_audio_events(App(save.parent / "audio-tests" / "progress.json"))
     verify_shared_music(app)
     verify_immediate_red_alert(app)
+    verify_dog_red_alert(app)
     verify_level_start(app)
     verify_vision(app)
     verify_document_art(app)

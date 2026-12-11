@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+import warnings
 
 import pygame as pg
 
@@ -15,6 +16,9 @@ from hearing import FootstepCadence
 LEVEL_START = "level_start"
 STANDARD_CAPTOR_ALERT = "captor_alert"
 RED_ALERT = "captor_red_alert"
+DOG_RED_ALERT = "dog_red_alert"
+CUSTOM_ALERT_CHANNELS = {RED_ALERT: "red_alert", DOG_RED_ALERT: "dog_alert"}
+ALERT_CUES = (STANDARD_CAPTOR_ALERT, *CUSTOM_ALERT_CHANNELS)
 ALERT_MUSIC_DUCK = .45
 MUSIC_DUCK = .35
 MUSIC_RESTORE_SECONDS = .35
@@ -36,6 +40,7 @@ CUE_VOLUMES = {
     "captor_suspicious": .55,
     STANDARD_CAPTOR_ALERT: .85,
     RED_ALERT: 1.0,
+    DOG_RED_ALERT: 1.0,
     "captor_lost_player": .45,
     "door_open": .35,
     "door_close": .35,
@@ -139,8 +144,8 @@ class AudioManager:
         }
         self.step_cue = None
         self.step_pending = False
-        self.red_alert_requested = False
-        self.red_alert_pending = False
+        self.alerts_requested = set()
+        self.alerts_pending = set()
         self.footstep_debug = os.getenv("GAME_BATO_FOOTSTEP_DEBUG") == "1"
         if self.footstep_debug:
             self.step_sources = {}
@@ -148,7 +153,7 @@ class AudioManager:
         try:
             if pg.mixer.get_init() is None:
                 pg.mixer.init(size=-16)
-            private = ("step", "intro", "sequence", "captor", "red_alert")
+            private = ("step", "intro", "sequence", "captor", *CUSTOM_ALERT_CHANNELS.values())
             minimum_channels = len(private) + 4
             if pg.mixer.get_num_channels() < minimum_channels:
                 pg.mixer.set_num_channels(minimum_channels)
@@ -156,15 +161,22 @@ class AudioManager:
             self.channels = {name: pg.mixer.Channel(index) for index, name in enumerate(private)}
         except pg.error:
             return
+        fallback = directory / "official" / f"{STANDARD_CAPTOR_ALERT}.wav"
         for cue, gain in CUE_VOLUMES.items():
             source = directory / f"{cue}.wav" if cue == LEVEL_START else directory / "official" / f"{cue}.wav"
-            if cue == RED_ALERT and not source.is_file():
-                source = source.with_name(f"{STANDARD_CAPTOR_ALERT}.wav")
+            if cue in CUSTOM_ALERT_CHANNELS and not source.is_file():
+                source = fallback
             try:
                 sound = pg.mixer.Sound(str(source))
-                clips = split_steps(sound, STEP_RANGES[cue], STEP_PEAK_TARGET[cue]) if cue in STEP_RANGES else [sound]
-            except (OSError, pg.error):
-                continue
+            except (OSError, pg.error) as exc:
+                if cue not in CUSTOM_ALERT_CHANNELS or source == fallback:
+                    continue
+                warnings.warn(f"Could not load {source}: {exc}. Using the standard captor alert.", stacklevel=2)
+                try:
+                    sound = pg.mixer.Sound(str(fallback))
+                except (OSError, pg.error):
+                    continue
+            clips = split_steps(sound, STEP_RANGES[cue], STEP_PEAK_TARGET[cue]) if cue in STEP_RANGES else [sound]
             for clip in clips:
                 clip.set_volume(gain)
                 source_peak = (max(map(abs, array("h", clip.get_raw())), default=0) / 32768
@@ -237,8 +249,8 @@ class AudioManager:
 
         if cue == LEVEL_START:
             group = "intro"
-        elif cue == RED_ALERT:
-            group = "red_alert"
+        elif cue in CUSTOM_ALERT_CHANNELS:
+            group = CUSTOM_ALERT_CHANNELS[cue]
         elif cue.startswith("captor_"):
             group = "captor"
 
@@ -247,8 +259,9 @@ class AudioManager:
             return current[0]
 
         channel = self.channels.get(group)
-        if group in ("captor", "red_alert") and cue != STANDARD_CAPTOR_ALERT and channel.get_busy():
-            return None
+        if channel is not None and channel.get_busy():
+            if cue in CUSTOM_ALERT_CHANNELS or (group == "captor" and cue != STANDARD_CAPTOR_ALERT):
+                return None
         index = self.next_variant[cue]
         sound = clips[index]
         if channel is None and self.playing_clip(current):
@@ -265,7 +278,7 @@ class AudioManager:
                 self.apply_music_volume(step_peak=reserve)
                 self.mix_effects(step_peak=reserve)
                 channel.set_volume(volume)
-            elif group == "red_alert":
+            elif cue in CUSTOM_ALERT_CHANNELS:
                 self.music_gain = min(self.music_gain, ALERT_MUSIC_DUCK)
                 self.apply_music_volume()
                 self.mix_effects(upcoming_alert=(channel, sound, attenuation))
@@ -322,24 +335,25 @@ class AudioManager:
         self.step_cue = None
         self.step_pending = False
 
-    def captor_transition(self, previous, current, *, custom_alert=False):
+    def captor_transition(self, previous, current, *, custom_alert=False, is_dog=False):
         if previous == current:
             return
         if current == "suspicious":
             self.play("captor_suspicious")
         elif current == "chase":
             self.update_pursuit(("chase",))
-            if not custom_alert:
+            if not (is_dog or custom_alert):
                 self.play(STANDARD_CAPTOR_ALERT)
                 return
+            cue = DOG_RED_ALERT if is_dog else RED_ALERT
             # Several captors may confirm detection within the same gameplay update.
-            if not self.red_alert_requested:
-                self.red_alert_requested = True
-                if self.playing_clip(self.playing.get(RED_ALERT)):
-                    self.red_alert_pending = True
+            if cue not in self.alerts_requested:
+                self.alerts_requested.add(cue)
+                if self.playing_clip(self.playing.get(cue)):
+                    self.alerts_pending.add(cue)
                 else:
-                    self.red_alert_pending = False
-                    self.play(RED_ALERT)
+                    self.alerts_pending.discard(cue)
+                    self.play(cue)
         elif previous == "chase":
             self.play("captor_lost_player")
 
@@ -451,7 +465,7 @@ class AudioManager:
         gain = MUSIC_DUCK if self.intro is not None else 1.0
         if self.music_state not in (MusicState.GAMEPLAY, MusicState.CHASE):
             return gain
-        if any(self.playing_clip(self.playing.get(cue)) for cue in (RED_ALERT, STANDARD_CAPTOR_ALERT)):
+        if any(self.playing_clip(self.playing.get(cue)) for cue in ALERT_CUES):
             gain = min(gain, ALERT_MUSIC_DUCK)
         if self.step_cue in self.clips:
             if self.step_cue == "footstep_sprint":
@@ -472,6 +486,7 @@ class AudioManager:
 
     def mix_effects(self, *, step_peak=None, upcoming_alert=None):
         volume = self.master_volume * self.sfx_volume
+        alerts = []
         shared = []
         for cue, playback in self.playing.items():
             if not self.playing_clip(playback):
@@ -480,35 +495,34 @@ class AudioManager:
             gain = volume * attenuation
             if cue in STEP_RANGES:
                 channel.set_volume(gain)
-            elif cue != RED_ALERT:
-                shared.append((channel, gain, self.clip_output_peaks[clip] * gain))
+            else:
+                group = alerts if cue in ALERT_CUES else shared
+                group.append((channel, gain, self.clip_output_peaks[clip] * gain))
+        if upcoming_alert is not None:
+            channel, clip, attenuation = upcoming_alert
+            gain = volume * attenuation
+            alerts.append((channel, gain, self.clip_output_peaks[clip] * gain))
         # Reserve headroom for the full-scale music bus and the current step.
         reserved = self.step_peak() if step_peak is None else step_peak
         available = max(0.0, MIX_PEAK_CEILING - self.music_output_gain - reserved)
-        alert = upcoming_alert or self.playing.get(RED_ALERT)
-        if upcoming_alert is not None or self.playing_clip(alert):
-            channel, clip, attenuation = alert
-            gain = volume * attenuation
-            peak = self.clip_output_peaks[clip]
-            if peak:
-                gain = min(gain, available / peak)
-            channel.set_volume(gain)
-            available = max(0.0, available - peak * gain)
-        demand = sum(peak for _, _, peak in shared)
-        scale = available / demand if demand > available else 1.0
-        for channel, gain, _ in shared:
-            channel.set_volume(gain * scale)
+        for group in (alerts, shared):
+            demand = sum(peak for _, _, peak in group)
+            scale = available / demand if demand > available else 1.0
+            for channel, gain, _ in group:
+                channel.set_volume(gain * scale)
+            available -= min(demand, available)
 
     def update(self, dt):
-        self.red_alert_requested = False
+        self.alerts_requested.clear()
         for cue, playback in tuple(self.playing.items()):
             if not self.playing_clip(playback):
                 del self.playing[cue]
         if not self.playing_clip(self.intro):
             self.intro = None
-        if self.red_alert_pending and RED_ALERT not in self.playing:
-            self.red_alert_pending = False
-            self.play(RED_ALERT)
+        for cue in CUSTOM_ALERT_CHANNELS:
+            if cue in self.alerts_pending and cue not in self.playing:
+                self.alerts_pending.remove(cue)
+                self.play(cue)
         target = self.music_duck_target()
         seconds = .15 if target < self.music_gain else MUSIC_RESTORE_SECONDS
         self.music_gain = approach(self.music_gain, target, dt * (1 - MUSIC_DUCK) / seconds)
@@ -519,7 +533,7 @@ class AudioManager:
     def stop(self, *, keep_click=False, keep_red_alert=False):
         self.stop_footsteps()
         for cue, playback in tuple(self.playing.items()):
-            if (keep_click and cue == "ui_click") or (keep_red_alert and cue == RED_ALERT):
+            if (keep_click and cue == "ui_click") or (keep_red_alert and cue in CUSTOM_ALERT_CHANNELS):
                 continue
             if self.playing_clip(playback):
                 playback[0].stop()
@@ -527,8 +541,8 @@ class AudioManager:
         self.queued.clear()
         self.intro = None
         self.last_hover = None
-        self.red_alert_requested = False
-        self.red_alert_pending = False
+        self.alerts_requested.clear()
+        self.alerts_pending.clear()
 
     def toggle_mute(self):
         self.muted = not self.muted
