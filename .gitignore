@@ -39,4 +39,5 @@ dist/
 # Local game saves and interrupted save writes
 save.json
 **/data/progress.json
+**/data/audio.json
 /PROTOTYPE/data/tmp*

@@ -1,0 +1,292 @@
+"""Shared Pygame sound effects, music, and audio preferences."""
+from collections import defaultdict, deque
+import json
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+
+import pygame as pg
+
+from assets import ROOT
+from hearing import FootstepCadence
+
+LEVEL_START = "level_start"
+MUSIC_DUCK = .35
+MUSIC_RESTORE_SECONDS = .35
+AUDIBLE_DISTANCE = 460
+CUE_VOLUMES = {
+    "footstep_stealth": .20,
+    "footstep_sprint": .65,
+    "sprint_exhausted": .30,
+    "player_caught": .80,
+    "captor_suspicious": .55,
+    "captor_alert": .85,
+    "captor_lost_player": .45,
+    "door_open": .35,
+    "door_close": .35,
+    "exit_open": .50,
+    "document_pickup": .50,
+    "all_documents_collected": .70,
+    "ui_hover": .15,
+    "ui_click": .30,
+    "level_unlocked": .65,
+    "result_perfect": .85,
+    "result_success": .75,
+    "result_failed": .70,
+    LEVEL_START: .75,
+}
+
+# Quiet boundaries between impacts in the supplied masters, measured in seconds.
+STEP_CUTS = {
+    "footstep_stealth": (0, .28, .61, .95, 1.31, 1.67, 2.07, 2.45, 3),
+    "footstep_sprint": (0, .23, .48, .71, .94, 1.18, 1.42, 1.66, 1.90, 2.14, 2.38, 2.62, 2.86, 3),
+}
+
+
+def split_steps(sound, cuts):
+    rate, sample_size, channels = pg.mixer.get_init()
+    frame_size = channels * abs(sample_size) // 8
+    pcm = sound.get_raw()
+    ends = [round(second * rate) * frame_size for second in cuts]
+    return [pg.mixer.Sound(buffer=pcm[start:end]) for start, end in zip(ends, ends[1:]) if start < len(pcm)]
+
+
+class AudioManager:
+    def __init__(self, directory=ROOT / "AUDIO" / "SFX", music_directory=ROOT / "AUDIO" / "BGM",
+                 settings_path=None):
+        self.settings_path = settings_path
+        self.muted = False
+        self.master_volume = 1.0
+        self.sfx_volume = 1.0
+        self.music_volume = .25
+        self.load_settings()
+        self.music_directory = music_directory
+        self.music_track = None
+        self.music_gain = 1.0
+        self.intro = None
+        self.clips = {}
+        self.next_variant = defaultdict(int)
+        self.playing = {}
+        self.queued = deque()
+        self.channels = {}
+        self.last_hover = None
+        self.step_cadence = {
+            "footstep_stealth": FootstepCadence(.55),
+            "footstep_sprint": FootstepCadence(.23),
+        }
+        self.step_cue = None
+        try:
+            if pg.mixer.get_init() is None:
+                pg.mixer.init(size=-16)
+            private = ("step", "intro", "sequence", "captor")
+            if pg.mixer.get_num_channels() < 8:
+                pg.mixer.set_num_channels(8)
+            pg.mixer.set_reserved(len(private))
+            self.channels = {name: pg.mixer.Channel(index) for index, name in enumerate(private)}
+        except pg.error:
+            return
+        for cue, gain in CUE_VOLUMES.items():
+            source = directory / f"{cue}.wav" if cue == LEVEL_START else directory / "official" / f"{cue}.wav"
+            try:
+                sound = pg.mixer.Sound(str(source))
+                clips = split_steps(sound, STEP_CUTS[cue]) if cue in STEP_CUTS else [sound]
+            except (OSError, pg.error):
+                continue
+            for clip in clips:
+                clip.set_volume(gain)
+            if clips:
+                self.clips[cue] = clips
+
+    def load_settings(self):
+        if self.settings_path is None:
+            return
+        try:
+            settings = json.loads(self.settings_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+        if not isinstance(settings, dict):
+            return
+        for name in ("master_volume", "sfx_volume", "music_volume"):
+            value = settings.get(name)
+            if type(value) in (int, float) and 0 <= value <= 1:
+                setattr(self, name, value)
+        self.muted = settings.get("muted") is True
+
+    def save_settings(self):
+        if self.settings_path is None:
+            return
+        data = {name: getattr(self, name) for name in ("master_volume", "sfx_volume", "music_volume", "muted")}
+        temporary = None
+        try:
+            self.settings_path.parent.mkdir(parents=True, exist_ok=True)
+            with NamedTemporaryFile(mode="w", encoding="utf-8", dir=self.settings_path.parent,
+                                    delete=False) as output:
+                temporary = Path(output.name)
+                json.dump(data, output)
+            temporary.replace(self.settings_path)
+        except OSError:
+            pass
+        finally:
+            if temporary is not None:
+                try:
+                    temporary.unlink(missing_ok=True)
+                except OSError:
+                    pass
+
+    def set_volumes(self, *, master=None, sfx=None, music=None):
+        for name, value in (("master_volume", master), ("sfx_volume", sfx), ("music_volume", music)):
+            if type(value) in (int, float) and 0 <= value <= 1:
+                setattr(self, name, value)
+        self.update(0)
+        self.save_settings()
+
+    @staticmethod
+    def playing_clip(playback):
+        return (playback is not None and pg.mixer.get_init() is not None
+                and playback[0].get_busy() and playback[0].get_sound() == playback[1])
+
+    def play(self, cue, *, distance=0, group=None):
+        clips = self.clips.get(cue)
+        attenuation = max(0.0, 1 - max(0.0, distance) / AUDIBLE_DISTANCE)
+        volume = self.master_volume * self.sfx_volume * attenuation
+        if not clips or self.muted or volume <= 0 or pg.mixer.get_init() is None:
+            return None
+
+        if cue == "ui_hover":
+            now = pg.time.get_ticks()
+            if self.last_hover is not None and now - self.last_hover < 120:
+                return None
+
+        if cue == LEVEL_START:
+            group = "intro"
+        elif cue.startswith("captor_"):
+            group = "captor"
+
+        current = self.playing.get(cue)
+        if self.playing_clip(current) and group != "step" and cue not in ("ui_click", "ui_hover"):
+            return current[0]
+
+        channel = self.channels.get(group)
+        if group == "captor" and channel.get_busy() and cue != "captor_alert":
+            return None
+        index = self.next_variant[cue]
+        sound = clips[index]
+        if channel is None and self.playing_clip(current):
+            channel = current[0]
+        if channel is None:
+            channel = sound.play(loops=0)
+            if channel is None:
+                return None
+        else:
+            channel.play(sound, loops=0)
+        channel.set_volume(volume)
+        self.next_variant[cue] = (index + 1) % len(clips)
+        self.playing[cue] = channel, sound, attenuation
+        if cue == "ui_hover":
+            self.last_hover = now
+        if cue == LEVEL_START:
+            self.intro = channel, sound
+            self.music_gain = MUSIC_DUCK
+            self.apply_music_volume()
+        return channel
+
+    def update_footsteps(self, walking_time, sprint_time):
+        cue = "footstep_sprint" if sprint_time else "footstep_stealth" if walking_time else None
+        if cue != self.step_cue:
+            self.stop_footsteps()
+            self.step_cue = cue
+        if cue is not None and self.step_cadence[cue].step(sprint_time or walking_time):
+            self.play(cue, group="step")
+
+    def stop_footsteps(self):
+        if self.step_cue is not None:
+            channel = self.channels.get("step")
+            if channel is not None and pg.mixer.get_init() is not None:
+                channel.stop()
+            self.step_cadence[self.step_cue].step(0)
+            self.step_cue = None
+
+    def captor_transition(self, previous, current):
+        if previous == current:
+            return
+        if current == "suspicious":
+            self.play("captor_suspicious")
+        elif current == "chase":
+            self.play("captor_alert")
+        elif previous == "chase":
+            self.play("captor_lost_player")
+
+    def play_sequence(self, *cues, distance=0):
+        """Play outcome and progression cues in order on a single channel."""
+        if self.muted or self.sfx_volume <= 0 or self.master_volume <= 0:
+            return
+        self.queued.extend((cue, distance) for cue in cues)
+        self.update_sequence()
+
+    def update_sequence(self):
+        channel = self.channels.get("sequence")
+        if channel is None or pg.mixer.get_init() is None:
+            self.queued.clear()
+            return
+        while self.queued and not channel.get_busy():
+            cue, distance = self.queued.popleft()
+            self.play(cue, group="sequence", distance=distance)
+
+    def apply_music_volume(self):
+        if pg.mixer.get_init() is not None:
+            volume = 0 if self.muted else self.master_volume * self.music_volume * self.music_gain
+            pg.mixer.music.set_volume(volume)
+
+    def play_music(self, track):
+        if pg.mixer.get_init() is None or track == self.music_track:
+            return
+        self.stop_music()
+        if track is None:
+            return
+        path = self.music_directory / track
+        if not path.is_file():
+            return
+        try:
+            pg.mixer.music.load(str(path))
+            self.apply_music_volume()
+            pg.mixer.music.play(loops=-1)
+        except (OSError, pg.error):
+            return
+        self.music_track = track
+
+    def stop_music(self):
+        if self.music_track is not None and pg.mixer.get_init() is not None:
+            pg.mixer.music.stop()
+        self.music_track = None
+
+    def update(self, dt):
+        for cue, playback in tuple(self.playing.items()):
+            if self.playing_clip(playback):
+                playback[0].set_volume(self.master_volume * self.sfx_volume * playback[2])
+            else:
+                del self.playing[cue]
+        if not self.playing_clip(self.intro):
+            self.intro = None
+            restore = dt * (1 - MUSIC_DUCK) / MUSIC_RESTORE_SECONDS
+            self.music_gain = min(1.0, self.music_gain + restore)
+        if self.music_track is not None:
+            self.apply_music_volume()
+        self.update_sequence()
+
+    def stop(self, *, keep_click=False):
+        self.stop_footsteps()
+        for cue, playback in tuple(self.playing.items()):
+            if keep_click and cue == "ui_click":
+                continue
+            if self.playing_clip(playback):
+                playback[0].stop()
+            del self.playing[cue]
+        self.queued.clear()
+        self.intro = None
+        self.last_hover = None
+
+    def toggle_mute(self):
+        self.muted = not self.muted
+        if self.muted:
+            self.stop()
+        self.apply_music_volume()
+        self.save_settings()

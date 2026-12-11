@@ -604,7 +604,7 @@ class Menu:
                 ("Back", "select", self.story_art["back_rect"].copy()),
             ]
         definitions = {
-            "pause": [("Resume", "resume"), ("Restart Level", "gameplay"),
+            "pause": [("Resume", "resume"), ("Restart Level", "restart"),
                       ("Level Select", "select"), ("Quit to Landing Page", "landing")],
             "bag": [("Close Bag", "resume")],
         }
@@ -670,11 +670,15 @@ class Menu:
 
     def activate(self, index):
         action = self.buttons[index][1]
+        if self.button_enabled(index):
+            self.app.audio.play("ui_click")
         if action == "resume":
             self.hall.paused = False
             self.hall.hud.pressed = None
             self.hall.hud.controls.reset()
             self.app.scene = self.hall
+        elif action == "restart":
+            self.app.restart_level()
         elif self.name == "select" and isinstance(action, int):
             self.activate_select_node(action)
         elif action == 0:
@@ -685,6 +689,10 @@ class Menu:
             self.feedback_time = 2.8
         else:
             self.app.show(action)
+
+    def button_enabled(self, index):
+        return (self.name != "select" or index == len(LEVELS)
+                or self.is_level_unlocked(index))
 
     def hit_index(self, point):
         if point is None:
@@ -700,7 +708,7 @@ class Menu:
 
     def handle_select_key(self, key):
         if key in (pg.K_ESCAPE, pg.K_b):
-            self.app.show("landing")
+            self.activate(len(LEVELS))
             return
         if key in CONFIRM:
             self.activate(self.index)
@@ -736,10 +744,10 @@ class Menu:
 
     def handle_story_key(self, key):
         if key == pg.K_ESCAPE:
-            self.app.show("select")
+            self.activate(1)
             return
         if key == pg.K_s:
-            self.app.show("gameplay")
+            self.activate(0)
             return
         if key == pg.K_RIGHT:
             self.story_focus = None
@@ -771,9 +779,13 @@ class Menu:
                 self.keyboard_focused = False
 
     def handle(self, event, point):
-        if self.hall is not None and self.hall.hud.handle_mouse(event, point, only=self.name):
-            self.activate(0)
-            return
+        if self.hall is not None:
+            previous_hover = self.hall.hud.hovered
+            if self.hall.hud.handle_mouse(event, point, only=self.name):
+                self.activate(0)
+                return
+            if event.type == pg.MOUSEMOTION and self.hall.hud.hovered and previous_hover != self.hall.hud.hovered:
+                self.app.audio.play("ui_hover")
         if event.type in (pg.WINDOWLEAVE, pg.WINDOWFOCUSLOST):
             self.hovered = None
             return
@@ -784,6 +796,8 @@ class Menu:
         if event.type == pg.MOUSEMOTION:
             hovered = self.hit_index(point)
             if hovered is not None:
+                if hovered != self.hovered and self.button_enabled(hovered):
+                    self.app.audio.play("ui_hover")
                 if self.name == "story":
                     self.index = hovered
                     self.story_focus = None

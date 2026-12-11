@@ -41,11 +41,15 @@ With Pygame already installed, run `python main.py`. Assets resolve from the scr
 
 Touch each floating TOP SECRET folder to pick up a page, in any order. The exit is marked at the north end of the hallway. Six automatic doors connect the side rooms to the hall. Approach from either side to open them. The upper double doorway is the exit. If the guard catches you, Retry starts a fresh attempt directly in the hall. Selecting Senate Hall from the level map always opens the story, including on replay.
 
-Click the gold play icon to pause or resume, and the bag icon to view recovered documents. The TOP SECRET folder fills with color from the bottom on every pickup. A fully colored folder means you have all four pages.
+Press **M** to mute audio. Click the gold play icon to pause or resume, and the bag icon to view recovered documents. The TOP SECRET folder fills with color from the bottom on every pickup. A fully colored folder means you have all four pages.
 
 The WASD display follows the letter keys. The shoe drains counter-clockwise while you sprint and refills clockwise during cooldown. Each second spent sprinting takes one second to recharge. Releasing Shift or stopping movement ends a sprint. Walking is available during cooldown. Pausing or opening the bag freezes the timers, and retry restores full sprint.
 
-The captor's green cone shows where he can see. The captor's feet follow the dotted loop, and the current or upcoming leg turns red. The dots turn white during suspicion, pursuit, and the return to the loop. Yellow and `?` mean he has spotted you. Break line of sight before the 0.8-second suspicion timer ends to avoid a chase. A red cone and `!` indicate pursuit. The captor starts returning to the nearest reachable patrol dot after three seconds without sight of you. Walls and solid furniture block the cone.
+The captor's green cone shows where he can see. The captor's feet follow the dotted loop, and the current or upcoming leg turns red. The dots turn white during suspicion, pursuit, and the return to the loop. Yellow and `?` mean he has spotted you. Break line of sight before the 0.8-second suspicion timer ends to avoid a chase. A red cone and `!` indicate pursuit. Yellow also marks a sound investigation. The captor starts returning to the nearest reachable patrol dot after three seconds without sight of you. Walls and solid furniture block the cone.
+
+Sprinting emits a world-space footstep about every 0.20 seconds while the player moves. Walking is quiet to captor AI. Footsteps can be heard up to 150 world pixels away from any direction. Closed doors reduce that range to 35% and walls to 20%. Separate obstacles compound the reduction. Furniture can block sight while letting sound through.
+
+A captor pauses for 0.15 seconds after hearing the first step, then investigates the last heard position for up to 3 seconds at 100 world pixels per second. A new audible step updates the target. The cone stays yellow until visual confirmation starts a chase. The captor then returns to a reachable patrol dot when the investigation expires. In `level_data.py`, `SHOW_NOISE_WAVES` controls the fading floor rings. F3 shows hearing range, current noise, the last sound gain, and the investigation timer. Sprint hearing works with muted audio or without a mixer device.
 
 Both kinds of successful escape clear Senate Hall and make Parking Lot available as Coming Soon. The results screen shows **PERFECT** for a 3/3 escape, **SUCCESS** for a 1/3 or 2/3 escape, and **FAILED** after capture. Only escape results enable Next. Press Enter or Space to skip the results reveal. Menu returns to level select and Retry starts a fresh attempt.
 
@@ -64,6 +68,7 @@ The local `data/progress.json` save tracks completion, PERFECT, fastest successf
 | `hud.py` | Gameplay icons and animated document folder from `UI/FILL ANIMATION.png` |
 | `controls_hud.py` | Animated WASD and Shift keycaps and radial shoe indicator |
 | `sprint.py` | Sprint capacity and cooldown state shared by movement and the HUD |
+| `hearing.py`, `audio.py` | Captor hearing, shared WAV playback, audio preferences, and music mixing |
 | `level_result.py`, `results.py`, `results_art.py` | Frozen clear results, animated result scene, and cached artwork |
 | `level_data.py` | Room bounds, floor checkpoints, door openings, wall and furniture footprints, foreground outlines, and fixed gameplay positions |
 | `navigation.py` | Shared feet-level movement, footprint flood fill, and captor routing |
@@ -128,7 +133,7 @@ These requested standalone files are absent from the ZIP:
 | `MAIN CHARACTER/6. Main character face.png` | Frightened portrait cropped from `MAIN CHARACTER/5.png` |
 | Separate named character and guard sheets | Numbered sheets listed above |
 
-The artwork-based menu controls use configurable proportional regions. Those regions need visual calibration once the original painted title button and level markers are available. The prototype is silent and supports only Senate Hall gameplay.
+The artwork-based menu controls use configurable proportional regions. Those regions need visual calibration once the original painted title button and level markers are available. The shared mission start plays `level_start.wav` on a fresh run, restart, or retry. Senate Hall's music lowers during the cue and fades back up afterward. See the [19-cue manifest and sound asset setup](AUDIO/SFX/SOURCE.md).
 
 ## Verify
 

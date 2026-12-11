@@ -72,8 +72,9 @@ class ResultsScene:
         return None
 
     def activate(self, index):
-        if self.leaving or not self.ready:
+        if self.leaving or not self.ready or (index == 2 and not self.next_enabled):
             return
+        self.app.audio.play("ui_click")
         action = self.buttons[index][1]
         if action == "next":
             if self.next_enabled:
@@ -88,7 +89,10 @@ class ResultsScene:
         if event.type in (pg.WINDOWLEAVE, pg.WINDOWFOCUSLOST):
             self.hovered = self.pressed = self.skipped_with = None
         elif event.type == pg.MOUSEMOTION:
-            self.hovered = self.hit(point)
+            hovered = self.hit(point)
+            if self.ready and hovered is not None and hovered != self.hovered:
+                self.app.audio.play("ui_hover")
+            self.hovered = hovered
         elif event.type == pg.MOUSEBUTTONDOWN and event.button == 1:
             self.hovered = self.hit(point)
             if self.ready:

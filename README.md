@@ -2,7 +2,7 @@
 
 GAME BA'TO is a single-player 2D cartoon stealth and escape game built with Python and Pygame for collaborative academic development. It blends top-down adventure, puzzle-solving, comedy, and fictional political satire. The project is a work in progress.
 
-Trapped in the Senate Hall at night, the protagonist can recover four TOP SECRET pages while a captor searches the corridors. Watch the vision cone, use furniture for cover, and save your sprint for a clear route to the exit.
+Trapped in the Senate Hall at night, the protagonist can recover four TOP SECRET pages while a captor searches the corridors. Watch the vision cone, use furniture for cover, and save your sprint for a clear route. Captors can hear a nearby sprint even when facing away.
 
 ![Senate Hall gameplay](docs/gameplay.png)
 
@@ -95,7 +95,9 @@ See the [prototype reference](PROTOTYPE/README.md) for sprite sheets and asset m
 
 With the dependency installed, run `python PROTOTYPE/verify.py` from the repository root. It uses a temporary save and SDL's dummy display by default. Test display or input changes in a desktop window too.
 
-Press **F3** in gameplay to show collision geometry and the walkable and blocked navigation grid. See the [layout and debug controls](PROTOTYPE/README.md#senate-hall-layout).
+Press **M** to mute audio. Press **F3** in gameplay to inspect collision, navigation, hearing range, and the captor's investigation. See the [layout and debug controls](PROTOTYPE/README.md#senate-hall-layout).
+
+See the [audio manifest and setup](PROTOTYPE/AUDIO/SFX/SOURCE.md) for the shared mission, movement, interface, and result sounds.
 
 Start from current `main`, work on a feature branch, and open a pull request for a teammate to review. See the [contribution guide](CONTRIBUTING.md), [development plan](GAME_BATO_DEVELOPMENT_PLAN.md), and [assistant instructions](AGENTS.md).
 
@@ -103,7 +105,7 @@ Start from current `main`, work on a feature branch, and open a pull request for
 
 - The title, level map, and comic use temporary layouts. Background warnings for the optional title, map, comic, and standalone door PNGs are expected.
 - Senate Hall is the playable level. The other level markers are placeholders.
-- The current build has no audio system. Character animations use four sprite directions, including side poses for diagonal movement.
+- The mission-start cue lowers the Senate Hall music while playing. Missing audio files leave the corresponding cues silent. Character animations use four sprite directions, including side poses for diagonal movement.
 - If Pygame cannot be imported, install from the pinned requirements using the same Python interpreter you use to launch the game. On Windows, invoking `.\.venv\Scripts\python.exe` directly also avoids PowerShell activation restrictions.
 - If menus work in tests but no window appears when playing, unset `SDL_VIDEODRIVER=dummy` for the interactive launch.
 
