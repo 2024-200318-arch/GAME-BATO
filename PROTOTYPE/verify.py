@@ -15,6 +15,7 @@ from gameplay import (
     PATROL_WHITE,
     Guard,
     Hall,
+    SwingingDoor,
     heading_to_direction_8,
     vector_to_direction_8,
 )
@@ -1099,6 +1100,15 @@ def verify_ui_transparency(app):
     assert_clean_srcalpha(dog_lot.caught_art[0], "parking.caught_effect")
     for idx, puff in enumerate(dog_lot.dog_smoke):
         assert_clean_srcalpha(puff, f"dog.smoke_template[{idx}]")
+    for idx, sdoor in enumerate(dog_lot.swinging_doors):
+        _, closed_leaf, _ = sdoor.draw_layer(tuple)
+        assert_clean_srcalpha(closed_leaf, f"door.closed_leaf[{idx}]")
+        sdoor.update(0.25, ((sdoor.midpoint.x + 20, sdoor.midpoint.y),))
+        _, open_leaf, _ = sdoor.draw_layer(tuple)
+        assert_clean_srcalpha(open_leaf, f"door.open_leaf[{idx}]")
+        indicator, _ = sdoor.build_open_indicator_surface()
+        assert_clean_srcalpha(indicator, f"door.open_indicator[{idx}]")
+        sdoor.reset()
     for clip_name, dir_map in dog_lot.dog_anims.items():
         for dir_name, frames in dir_map.items():
             for idx, (surf, _) in enumerate(frames):
@@ -1138,6 +1148,150 @@ def verify_ui_transparency(app):
     app.scene = previous
 
 
+def verify_swinging_doors(app):
+    """Verify the data-driven SwingingDoor schema, masking, light indicator, proximity physics, freeze, and reset."""
+    from dataclasses import replace
+
+    # 1. Standardized swinging_doors schema across all levels (empty on Level 1, 6 side-room doors on Level 2).
+    for level_id, cfg in data.LEVEL_CONFIGS.items():
+        assert isinstance(cfg.swinging_doors, tuple), level_id
+        for spec in cfg.swinging_doors:
+            assert isinstance(spec, data.SwingingDoorSpec)
+            assert 85.0 <= spec.max_swing <= 95.0 and spec.length > 0 and spec.thickness > 0
+
+    senate = Hall(app, level_id="senate_hall")
+    assert senate.config.swinging_doors == () and senate.swinging_doors == []
+    senate.update(1 / 60, Keys())
+    senate.draw(app.canvas)
+
+    lot = Hall(app, level_id="parking_lot")
+    assert len(lot.swinging_doors) == 6 and all(isinstance(d, SwingingDoor) for d in lot.swinging_doors)
+    left_doors = [d for d in lot.swinging_doors if d.hinge.x < 400]
+    right_doors = [d for d in lot.swinging_doors if d.hinge.x > 900]
+    assert len(left_doors) == 3 and len(right_doors) == 3
+    for d in lot.swinging_doors:
+        assert d.swing_offset == 0.0 and d.current_angle == d.spec.closed_angle
+        assert not d.is_open and d.build_open_indicator_surface()[0] is None
+
+    # 2. Threshold patch masks baked-in static door art on the map floor cleanly.
+    gen_door = next(d for d in lot.swinging_doors if d.name == "generator")
+    sample_world = gen_door.threshold_rect.center
+    raw_color = lot.map.get_at(sample_world)[:3]
+    assert raw_color != gen_door.spec.threshold_color
+    probe_surface = pg.Surface(lot.config.size)
+    probe_surface.blit(lot.map, (0, 0))
+    gen_door.draw_threshold(probe_surface, lambda pt: (round(pt[0]), round(pt[1])))
+    assert probe_surface.get_at(sample_world)[:3] == gen_door.spec.threshold_color
+
+    # 3. Proximity physics: player approaching from lane swings door inward (~90 deg away from player),
+    #    crossing doorway never snags movement or slams mid-crossing, and leaving closes smoothly to 0.
+    lot.guard.position.update(1070, 224)
+    lot.dog.position.update(278, 634)
+    lot.player.position.update(228, 294)
+    for _ in range(24):
+        lot.update(1 / 60, Keys())
+    assert gen_door.swing_offset > 78.0 and gen_door.is_open, gen_door.swing_offset
+    indicator, _ = gen_door.build_open_indicator_surface()
+    assert indicator is not None and indicator.get_bounding_rect(min_alpha=8).width > 20
+    # Depth order: top-hinged swung-open door sits at y~262, above floor and behind character feet at y=294.
+    door_depth, _, _ = gen_door.draw_layer(lot.project)
+    assert door_depth < lot.player.position.y
+    lot.draw(app.canvas)
+
+    # Walk straight through the open doorway into Generator Room without any collision snag or sign flip.
+    start_x = lot.player.position.x
+    for _ in range(28):
+        lot.update(1 / 60, Keys((pg.K_a,)))
+    assert lot.player.position.x < 165.0 < start_x
+    assert gen_door.swing_offset > 0.0, "Door must stay swung open in the same direction while crossing"
+
+    # Move player clear of the doorway -> smoothly returns to 0 deg resting state.
+    lot.player.position.update(110, 294)
+    for _ in range(45):
+        lot.update(1 / 60, Keys())
+    assert gen_door.swing_offset == 0.0 and not gen_door.is_open
+    assert gen_door.build_open_indicator_surface()[0] is None
+
+    # Approaching from inside the room swings outward into the lane (negative offset, away from player).
+    lot.player.position.update(166, 294)
+    for _ in range(24):
+        lot.update(1 / 60, Keys())
+    assert gen_door.swing_offset < -78.0, gen_door.swing_offset
+
+    # 4. Pause & Bag freeze: door angle and velocity stay frozen while paused.
+    lot.player.position.update(110, 294)
+    lot.update(0.08, Keys())
+    mid_offset = gen_door.swing_offset
+    mid_vel = gen_door.angular_velocity
+    assert -78.0 < mid_offset < -5.0
+    previous_scene = app.scene
+    previous_level = app.current_level
+    for overlay in ("pause", "bag"):
+        app.pause(lot, overlay)
+        assert app.scene.name == overlay and lot.paused
+        lot.update(1.0, Keys())
+        assert gen_door.swing_offset == mid_offset and gen_door.angular_velocity == mid_vel
+        app.scene.activate(0)
+        assert app.scene is lot and not lot.paused
+    app.scene = previous_scene
+
+    # 5. Nearby patrol guard AND chasing guard dog also open doors away from themselves.
+    lot.reset_caught_state()
+    assert all(d.swing_offset == 0.0 and d.angular_velocity == 0.0 for d in lot.swinging_doors)
+    break_door = next(d for d in lot.swinging_doors if d.name == "breakroom")
+    caged_door = next(d for d in lot.swinging_doors if d.name == "caged_storage")
+    lot.player.position.update(674, 344)
+    lot.guard.position.update(1102, 426)
+    lot.dog.state = "chase"
+    lot.dog.last_seen = pg.Vector2(150, 440)
+    lot.dog.position.update(232, 440)
+    for _ in range(18):
+        lot.update(1 / 60, Keys())
+    assert break_door.swing_offset < -60.0, f"Patrol guard near Breakroom must swing door inward (right), got {break_door.swing_offset}"
+    assert caged_door.swing_offset > 60.0, f"Chasing dog near Caged Storage must swing door inward (left), got {caged_door.swing_offset}"
+
+    # Retry from Pause menu reloads all doors in their closed resting state.
+    app.show("gameplay", "parking_lot")
+    app.scene.player.position.update(228, 294)
+    app.scene.update(0.25, Keys())
+    assert any(d.is_open for d in app.scene.swinging_doors)
+    app.pause(app.scene, "pause")
+    app.scene.activate(1)
+    assert isinstance(app.scene, Hall) and app.scene.level_id == "parking_lot"
+    assert all(d.swing_offset == 0.0 and not d.is_open for d in app.scene.swinging_doors)
+
+    # 6. Future-level data-driven generality (no level_id hardcoding).
+    synthetic_spec = data.SwingingDoorSpec(
+        "archive_test_door",
+        hinge=(600.0, 320.0),
+        length=58.0,
+        thickness=10.0,
+        closed_angle=0.0,
+        max_swing=88.0,
+        threshold_rect=(598, 314, 62, 12),
+        interior_normal=(0.0, -1.0),
+    )
+    data.LEVEL_CONFIGS["_synthetic_future_level"] = replace(
+        data.LEVEL_CONFIGS["parking_lot"],
+        level_id="_synthetic_future_level",
+        swinging_doors=(synthetic_spec,),
+    )
+    try:
+        future_hall = Hall(app, level_id="_synthetic_future_level")
+        assert len(future_hall.swinging_doors) == 1
+        fdoor = future_hall.swinging_doors[0]
+        future_hall.player.position.update(629, 348)
+        for _ in range(20):
+            future_hall.update(1 / 60, Keys())
+        assert fdoor.swing_offset < -70.0 and fdoor.build_open_indicator_surface()[0] is not None
+        future_hall.draw(app.canvas)
+    finally:
+        del data.LEVEL_CONFIGS["_synthetic_future_level"]
+    app.current_level = previous_level
+    app.scene = previous_scene
+    print("PASS: data-driven swinging doors, threshold masks, warm light indicators, proximity physics, freeze, and reset")
+
+
 def verify(save):
     verify_qualifications()
     legacy = save.with_name("legacy.json")
@@ -1149,6 +1303,7 @@ def verify(save):
     verify_patrol_route(app)
     verify_level_layout(app)
     verify_ui_transparency(app)
+    verify_swinging_doors(app)
 
     def key(value):
         app.handle(pg.event.Event(pg.KEYDOWN, key=value))

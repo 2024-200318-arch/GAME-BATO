@@ -270,6 +270,9 @@ DOOR_TRIGGER = 45
 DOOR_OPEN_TIME = .25
 DOOR_CLOSE_TIME = .25
 DOOR_CLOSE_DELAY = 1.0
+SWING_DOOR_PROXIMITY = 54.0
+SWING_DOOR_OPEN_OMEGA = 16.0
+SWING_DOOR_CLOSE_OMEGA = 14.5
 VISION_STYLES = {
     "patrol": ("patrol_green.png", (104, 238, 62, 78)),
     "suspicious": ("suspicious_yellow.png", (255, 212, 45, 78)),
@@ -282,6 +285,25 @@ class RoomZone:
     name: str
     fog_rect: pg.Rect
     trigger_rect: pg.Rect
+
+
+@dataclass(frozen=True)
+class SwingingDoorSpec:
+    name: str
+    hinge: tuple[float, float]
+    length: float
+    thickness: float = 10.0
+    closed_angle: float = 90.0
+    max_swing: float = 90.0
+    threshold_rect: tuple[int, int, int, int] = (0, 0, 0, 0)
+    proximity_radius: float = SWING_DOOR_PROXIMITY
+    interior_normal: tuple[float, float] = (-1.0, 0.0)
+    threshold_color: tuple[int, int, int] = (56, 44, 37)
+    threshold_trim_color: tuple[int, int, int] = (34, 26, 21)
+    wood_color: tuple[int, int, int] = (198, 108, 56)
+    wood_highlight: tuple[int, int, int] = (234, 158, 96)
+    outline_color: tuple[int, int, int] = (34, 15, 7)
+    light_color: tuple[int, int, int] = (255, 218, 130)
 
 
 @dataclass(frozen=True)
@@ -311,6 +333,7 @@ class LevelConfig:
     furniture: tuple[tuple[int, int, int, int], ...]
     guards: tuple[GuardPlan, ...]
     rooms: tuple[RoomZone, ...] = ()
+    swinging_doors: tuple[SwingingDoorSpec, ...] = ()
     return_hubs: tuple[tuple[int, int], ...] = ()
     doorways: tuple[Doorway, ...] = ()
     patrol_dots: tuple[tuple[int, int], ...] = ()
@@ -327,6 +350,69 @@ PARKING_ROOMS = (
     RoomZone("senate_entrance", pg.Rect(1143, 543, 168, 158), pg.Rect(1118, 543, 193, 158)),
 )
 
+PARKING_SWINGING_DOORS = (
+    SwingingDoorSpec(
+        "generator",
+        hinge=(192.0, 262.0),
+        length=63.0,
+        thickness=10.0,
+        closed_angle=90.0,
+        max_swing=90.0,
+        threshold_rect=(184, 261, 27, 65),
+        interior_normal=(-1.0, 0.0),
+    ),
+    SwingingDoorSpec(
+        "caged_storage",
+        hinge=(203.0, 409.0),
+        length=62.0,
+        thickness=10.0,
+        closed_angle=90.0,
+        max_swing=90.0,
+        threshold_rect=(196, 408, 26, 64),
+        interior_normal=(-1.0, 0.0),
+    ),
+    SwingingDoorSpec(
+        "janitor",
+        hinge=(203.0, 581.0),
+        length=62.0,
+        thickness=10.0,
+        closed_angle=90.0,
+        max_swing=90.0,
+        threshold_rect=(196, 580, 26, 64),
+        interior_normal=(-1.0, 0.0),
+    ),
+    SwingingDoorSpec(
+        "box_storage",
+        hinge=(1134.0, 250.0),
+        length=62.0,
+        thickness=10.0,
+        closed_angle=90.0,
+        max_swing=90.0,
+        threshold_rect=(1117, 249, 25, 64),
+        interior_normal=(1.0, 0.0),
+    ),
+    SwingingDoorSpec(
+        "breakroom",
+        hinge=(1134.0, 395.0),
+        length=61.0,
+        thickness=10.0,
+        closed_angle=90.0,
+        max_swing=90.0,
+        threshold_rect=(1117, 394, 25, 63),
+        interior_normal=(1.0, 0.0),
+    ),
+    SwingingDoorSpec(
+        "senate_entrance",
+        hinge=(1134.0, 581.0),
+        length=62.0,
+        thickness=10.0,
+        closed_angle=90.0,
+        max_swing=90.0,
+        threshold_rect=(1117, 580, 25, 64),
+        interior_normal=(1.0, 0.0),
+    ),
+)
+
 LEVEL_CONFIGS = {
     "senate_hall": LevelConfig(
         level_id="senate_hall",
@@ -341,6 +427,7 @@ LEVEL_CONFIGS = {
         walls=WALLS,
         furniture=FURNITURE,
         guards=(GuardPlan(GUARD_SPAWN, PATROL_DOTS, 90, patrol_segments=PATROL_SEGMENTS),),
+        swinging_doors=(),
         doorways=DOORWAYS,
         patrol_dots=PATROL_DOTS,
         use_hall_layers=True,
@@ -369,6 +456,7 @@ LEVEL_CONFIGS = {
             ),
         ),
         rooms=PARKING_ROOMS,
+        swinging_doors=PARKING_SWINGING_DOORS,
         return_hubs=PARKING_RETURN_HUBS,
         background_color="#23201e",
     ),

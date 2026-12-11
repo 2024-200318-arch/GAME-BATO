@@ -853,6 +853,275 @@ def room_fog_surface(size):
     return surface
 
 
+@lru_cache(maxsize=512)
+def _render_swinging_door_leaf(
+    length,
+    thickness,
+    quantized_angle,
+    highlight_step,
+    swing_sign,
+    wood_color,
+    wood_highlight,
+    outline_color,
+):
+    """Pre-render a 2x-supersampled cartoon wooden door leaf anchored at its hinge pivot."""
+    pad = max(16, math.ceil(length + thickness + 8))
+    hi_pad = pad * 2
+    hi = pg.Surface((hi_pad * 2, hi_pad * 2), pg.SRCALPHA)
+
+    rad = math.radians(quantized_angle)
+    ux, uy = math.cos(rad), math.sin(rad)
+    nx, ny = -uy, ux
+    leaf_len = length * 2.0
+    half_thick = max(4.0, float(thickness))
+
+    def pt(along, across, dx=0.0, dy=0.0):
+        return (
+            round(hi_pad + ux * along + nx * across + dx),
+            round(hi_pad + uy * along + ny * across + dy),
+        )
+
+    # 1. Grounded cartoon drop shadow
+    shadow_quad = (
+        pt(-2, -half_thick - 2, 3, 5),
+        pt(leaf_len + 2, -half_thick - 2, 3, 5),
+        pt(leaf_len + 2, half_thick + 2, 3, 5),
+        pt(-2, half_thick + 2, 3, 5),
+    )
+    pg.draw.polygon(hi, (14, 10, 8, 76), shadow_quad)
+
+    # 2. Crisp dark cartoon ink outline
+    outer_quad = (
+        pt(-4, -half_thick - 4),
+        pt(leaf_len + 4, -half_thick - 4),
+        pt(leaf_len + 4, half_thick + 4),
+        pt(-4, half_thick + 4),
+    )
+    pg.draw.polygon(hi, (*outline_color, 255), outer_quad)
+
+    # 3. Warm brown wooden door body
+    body_quad = (
+        pt(0, -half_thick),
+        pt(leaf_len, -half_thick),
+        pt(leaf_len, half_thick),
+        pt(0, half_thick),
+    )
+    pg.draw.polygon(hi, (*wood_color, 255), body_quad)
+
+    # 4. Recessed cartoon wood highlight bevel & mid-panel divider
+    if leaf_len > 28 and half_thick >= 6:
+        bevel_quad = (
+            pt(7, -half_thick + 3),
+            pt(leaf_len - 13, -half_thick + 3),
+            pt(leaf_len - 13, 1),
+            pt(7, 1),
+        )
+        pg.draw.polygon(hi, (*wood_highlight, 255), bevel_quad)
+        mid_along = leaf_len * 0.48
+        pg.draw.line(
+            hi,
+            (*outline_color, 135),
+            pt(mid_along, -half_thick + 2),
+            pt(mid_along, half_thick - 2),
+            2,
+        )
+
+    # 5. Subtle warm highlight along the swinging leading edge and latch tip when opening
+    if highlight_step > 0:
+        hl_frac = min(1.0, highlight_step / 10.0)
+        hl_alpha = max(1, min(255, round(195 * hl_frac)))
+        edge_side = half_thick if swing_sign >= 0 else -half_thick
+        pg.draw.line(
+            hi,
+            (255, 238, 174, hl_alpha),
+            pt(2, edge_side),
+            pt(leaf_len, edge_side),
+            3,
+        )
+        pg.draw.line(
+            hi,
+            (255, 238, 174, hl_alpha),
+            pt(leaf_len, -half_thick + 1),
+            pt(leaf_len, half_thick - 1),
+            3,
+        )
+
+    # 6. Hinge pivot pin and brass doorknob
+    hinge_pt = pt(3, 0)
+    pg.draw.circle(hi, (*outline_color, 255), hinge_pt, 5)
+    pg.draw.circle(hi, (172, 132, 78, 255), hinge_pt, 2)
+    knob_side = half_thick * 0.42 if swing_sign >= 0 else -half_thick * 0.42
+    knob_pt = pt(max(8.0, leaf_len - 10.0), knob_side)
+    pg.draw.circle(hi, (*outline_color, 255), knob_pt, 6)
+    pg.draw.circle(hi, (248, 206, 88, 255), knob_pt, 3)
+
+    scaled = pg.transform.smoothscale(hi, (pad * 2, pad * 2)).convert_alpha()
+    return scaled, pad
+
+
+class SwingingDoor:
+    """Data-driven proximity-activated physical swinging door leaf with threshold mask and light indicator."""
+
+    def __init__(self, spec):
+        self.spec = spec
+        self.name = spec.name
+        self.hinge = pg.Vector2(spec.hinge)
+        closed_rad = math.radians(spec.closed_angle)
+        self.closed_dir = pg.Vector2(math.cos(closed_rad), math.sin(closed_rad))
+        self.pos_normal = pg.Vector2(-self.closed_dir.y, self.closed_dir.x)
+        self.midpoint = self.hinge + self.closed_dir * (0.5 * spec.length)
+        self.threshold_rect = pg.Rect(spec.threshold_rect)
+        in_norm = pg.Vector2(spec.interior_normal)
+        self.interior_normal = in_norm.normalize() if in_norm.length_squared() > 1e-8 else pg.Vector2(-1.0, 0.0)
+        self.swing_offset = 0.0
+        self.angular_velocity = 0.0
+        self.target_offset = 0.0
+        self.active_sign = 0
+
+    def reset(self):
+        self.swing_offset = 0.0
+        self.angular_velocity = 0.0
+        self.target_offset = 0.0
+        self.active_sign = 0
+
+    @property
+    def current_angle(self):
+        return self.spec.closed_angle + self.swing_offset
+
+    @property
+    def open_fraction(self):
+        return min(1.0, abs(self.swing_offset) / max(1.0, self.spec.max_swing))
+
+    @property
+    def is_open(self):
+        return abs(self.swing_offset) > 2.0
+
+    def distance_to_doorway(self, point):
+        rel = pg.Vector2(point) - self.hinge
+        proj = max(0.0, min(self.spec.length, rel.dot(self.closed_dir)))
+        closest = self.hinge + self.closed_dir * proj
+        return pg.Vector2(point).distance_to(closest)
+
+    def update(self, dt, actor_positions):
+        if dt <= 0:
+            return
+        nearest_pos = None
+        nearest_dist = self.spec.proximity_radius
+        for pos in actor_positions:
+            dist = self.distance_to_doorway(pos)
+            if dist <= nearest_dist:
+                nearest_dist = dist
+                nearest_pos = pg.Vector2(pos)
+
+        if nearest_pos is not None:
+            side_dot = (nearest_pos - self.midpoint).dot(self.pos_normal)
+            if self.active_sign == 0 or (abs(self.swing_offset) < 8.0 and abs(side_dot) > 4.0):
+                if side_dot < -1e-4:
+                    self.active_sign = 1
+                elif side_dot > 1e-4:
+                    self.active_sign = -1
+                else:
+                    self.active_sign = 1 if self.interior_normal.dot(self.pos_normal) >= 0 else -1
+            self.target_offset = self.active_sign * self.spec.max_swing
+            omega = data.SWING_DOOR_OPEN_OMEGA
+        else:
+            self.active_sign = 0
+            self.target_offset = 0.0
+            omega = data.SWING_DOOR_CLOSE_OMEGA
+
+        disp = self.swing_offset - self.target_offset
+        vel = self.angular_velocity
+        decay = math.exp(-omega * dt)
+        c2 = vel + omega * disp
+        new_disp = (disp + c2 * dt) * decay
+        new_vel = (vel - omega * c2 * dt) * decay
+        self.swing_offset = max(-self.spec.max_swing, min(self.spec.max_swing, self.target_offset + new_disp))
+        self.angular_velocity = new_vel
+        if abs(self.swing_offset - self.target_offset) < 0.12 and abs(self.angular_velocity) < 2.0:
+            self.swing_offset = self.target_offset
+            self.angular_velocity = 0.0
+
+    def draw_threshold(self, screen, project):
+        if self.threshold_rect.width <= 0 or self.threshold_rect.height <= 0:
+            return
+        dest = pg.Rect(project(self.threshold_rect.topleft), self.threshold_rect.size)
+        pg.draw.rect(screen, self.spec.threshold_color, dest)
+        pg.draw.rect(screen, self.spec.threshold_trim_color, dest, 1)
+        cap_h = min(3, max(1, dest.height // 18))
+        pg.draw.rect(screen, self.spec.threshold_trim_color, (dest.x, dest.y, dest.width, cap_h))
+        pg.draw.rect(screen, self.spec.threshold_trim_color, (dest.x, dest.bottom - cap_h, dest.width, cap_h))
+
+    def build_open_indicator_surface(self):
+        frac = self.open_fraction
+        if frac <= 0.015:
+            return None, 0
+        radius = max(24, math.ceil(self.spec.length + 24))
+        size = radius * 2 + 2
+        indicator = pg.Surface((size, size), pg.SRCALPHA)
+        cx = cy = radius + 1
+
+        outward = -self.interior_normal
+        perp = self.closed_dir
+        jamb_a = (cx + round(self.interior_normal.x * 2), cy + round(self.interior_normal.y * 2))
+        jamb_b = (
+            cx + round(perp.x * self.spec.length + self.interior_normal.x * 2),
+            cy + round(perp.y * self.spec.length + self.interior_normal.y * 2),
+        )
+        lr, lg, lb = self.spec.light_color
+        for reach_scale, spread, peak_alpha in ((1.05, 16.0, 32), (0.74, 11.0, 58), (0.44, 6.0, 88)):
+            reach = (22.0 + 28.0 * frac) * reach_scale
+            far_a = (
+                jamb_a[0] + round(outward.x * reach - perp.x * spread * frac),
+                jamb_a[1] + round(outward.y * reach - perp.y * spread * frac),
+            )
+            far_b = (
+                jamb_b[0] + round(outward.x * reach + perp.x * spread * frac),
+                jamb_b[1] + round(outward.y * reach + perp.y * spread * frac),
+            )
+            alpha = max(1, min(255, round(peak_alpha * frac)))
+            pg.draw.polygon(indicator, (lr, lg, lb, alpha), (jamb_a, jamb_b, far_b, far_a))
+
+        if abs(self.swing_offset) >= 3.0:
+            steps = max(4, round(abs(self.swing_offset) / 10.0))
+            arc_pts = [(cx, cy)]
+            arc_r = self.spec.length * 0.96
+            for idx in range(steps + 1):
+                ang = math.radians(self.spec.closed_angle + self.swing_offset * (idx / steps))
+                arc_pts.append((cx + round(math.cos(ang) * arc_r), cy + round(math.sin(ang) * arc_r)))
+            if len(arc_pts) >= 3:
+                pg.draw.polygon(indicator, (lr, lg, lb, max(1, round(36 * frac))), arc_pts)
+                pg.draw.lines(indicator, (255, 236, 172, max(1, round(98 * frac))), False, arc_pts[1:], 2)
+
+        return indicator, cx
+
+    def draw_open_indicator(self, screen, project):
+        indicator, center_offset = self.build_open_indicator_surface()
+        if indicator is None:
+            return None
+        hx, hy = project(self.hinge)
+        screen.blit(indicator, (hx - center_offset, hy - center_offset))
+        return indicator
+
+    def draw_layer(self, project):
+        quantized_angle = round(self.current_angle * 2.0) / 2.0
+        highlight_step = round(self.open_fraction * 10.0)
+        swing_sign = 1 if self.swing_offset >= 0.0 else -1
+        surface, pad = _render_swinging_door_leaf(
+            round(self.spec.length, 2),
+            round(self.spec.thickness, 2),
+            quantized_angle,
+            highlight_step,
+            swing_sign,
+            self.spec.wood_color,
+            self.spec.wood_highlight,
+            self.spec.outline_color,
+        )
+        hx, hy = project(self.hinge)
+        tip_y = self.hinge.y + math.sin(math.radians(self.current_angle)) * self.spec.length
+        depth_y = max(self.hinge.y, tip_y)
+        return depth_y, surface, (hx - pad, hy - pad)
+
+
 class Hall:
     def __init__(self, app, collected_ids=(), level_id="senate_hall"):
         self.app = app
@@ -891,6 +1160,7 @@ class Hall:
             self.doors = [RoomDoor(door, frames[door.side]) for door in self.config.doorways]
         else:
             self.doors = []
+        self.swinging_doors = [SwingingDoor(spec) for spec in self.config.swinging_doors]
         self.debug_collision = False
         self.debug_grid = None
         self.caught_art = build_caught_art(art.load(data.CAUGHT_EFFECT))
@@ -1015,6 +1285,14 @@ class Hall:
 
     clear_dog_particles = clear_caught_effects
 
+    def reset_doors(self):
+        """Reset all swinging and room doors to their closed resting states."""
+        for door in self.swinging_doors:
+            door.reset()
+        for door in self.doors:
+            door.progress = 0.0
+            door.close_delay = 0.0
+
     def reset_caught_state(self):
         """Clear caught-effect timers/smoke particles and reset player and all captors to start states."""
         self.caught_active = False
@@ -1029,6 +1307,7 @@ class Hall:
         self.player.age = 0
         for guard in self.guards:
             guard.reset()
+        self.reset_doors()
 
     reset_dog_state = reset_caught_state
 
@@ -1160,6 +1439,10 @@ class Hall:
             if player_rect.colliderect(body(guard.position)):
                 self.finish_attempt(was_caught=True, captor=guard)
                 return
+        if self.swinging_doors:
+            door_actors = (self.player.position, *(g.position for g in self.guards))
+            for door in self.swinging_doors:
+                door.update(dt, door_actors)
         for name, point in self.config.pages.items():
             if name not in self.pages and player_rect.colliderect(pg.Rect(point[0]-13, point[1]-13, 26, 26)):
                 self.pages.add(name)
@@ -1244,6 +1527,8 @@ class Hall:
             for wall in self.solids:
                 pg.draw.rect(screen, "#a3784f", pg.Rect(self.project(wall.topleft), wall.size))
             label(screen, "TEMPORARY MAP", (20, 103))
+        for door in self.swinging_doors:
+            door.draw_threshold(screen, self.project)
         vision_blockers = self.solids + self.door_blockers
         if not self.outcome:
             for guard in self.guards:
@@ -1283,8 +1568,16 @@ class Hall:
             if age < .45:
                 fading = alpha_scaled(self.page_glow, round(255 * (1 - age / .45)))
                 screen.blit(fading, fading.get_rect(center=self.project(point)))
+        for room, alpha, surface in zip(self.rooms, self.room_alphas, self.room_surfaces):
+            rounded = round(alpha)
+            if rounded > 0:
+                surface.set_alpha(rounded)
+                screen.blit(surface, self.project(room.fog_rect.topleft))
+        for door in self.swinging_doors:
+            door.draw_open_indicator(screen, self.project)
         layers = [(depth, image, self.project(point)) for depth, image, point in self.foreground]
         layers.extend(layer for door in self.doors if (layer := door.draw_layer(self.project)))
+        layers.extend(door.draw_layer(self.project) for door in self.swinging_doors)
         actors = [(guard, 56 if guard.is_dog else 65) for guard in self.guards] + [(self.player, 59)]
         for actor, height in actors:
             if self.caught_active and actor in (self.player, self.captor):
@@ -1314,11 +1607,6 @@ class Hall:
                 elif not getattr(guard, "is_dog", False) and guard.state in ("suspicious", "chase"):
                     foot = self.project(guard.position)
                     label(screen, "?" if guard.state == "suspicious" else "!", (foot[0], foot[1] - 77), 28, AMBER, True)
-        for room, alpha, surface in zip(self.rooms, self.room_alphas, self.room_surfaces):
-            rounded = round(alpha)
-            if rounded > 0:
-                surface.set_alpha(rounded)
-                screen.blit(surface, self.project(room.fog_rect.topleft))
         if self.caught_active:
             self.draw_caught_effect(screen)
         if self.debug_collision:
