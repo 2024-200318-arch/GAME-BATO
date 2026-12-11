@@ -1,9 +1,10 @@
 """GAME BA'TO desktop entry point."""
+from functools import partial
 import os
 
 import pygame as pg
 
-from assets import Art, GAME_TITLE, ROOT
+from assets import Art, GAME_TITLE, ROOT, opaque_surface
 from audio import AudioManager, LEVEL_START, MusicState
 from gameplay import Hall, HEIGHT, WIDTH
 from hud import HUDArt
@@ -20,7 +21,7 @@ class App:
         pg.font.init()
         self.window = pg.display.set_mode((WIDTH, HEIGHT), pg.RESIZABLE)
         pg.display.set_caption(GAME_TITLE)
-        self.canvas = pg.Surface((WIDTH, HEIGHT)).convert()
+        self.canvas = opaque_surface((WIDTH, HEIGHT))
         self.art = Art()
         self.save_path = save_path if save_path is not None else ROOT / "data" / "progress.json"
         self.audio = AudioManager(settings_path=self.save_path.with_name("audio.json"))
@@ -32,12 +33,15 @@ class App:
         self.result_input_until = 0
         self.active_level = None
         self.level_factory = Hall
+        self.current_level = "senate_hall"
         self.unlock_pending = False
         self.show("landing")
 
-    def show(self, name):
+    def show(self, name, level_id=None):
+        if level_id is not None:
+            self.current_level = level_id
         if name == "gameplay":
-            self.start_level()
+            self.start_level(partial(Hall, level_id=self.current_level))
             return
         self.audio.stop(keep_click=True)
         self.active_level = None
@@ -50,6 +54,7 @@ class App:
         self.audio.stop(keep_click=True)
         self.unlock_pending = False
         level = factory(self)
+        self.current_level = getattr(level, "level_id", self.current_level)
         self.level_factory = factory
         self.scene = self.active_level = level
         self.audio.play(LEVEL_START)
@@ -103,11 +108,11 @@ class App:
             self.audio.play_sequence("level_unlocked")
         self.unlock_pending = False
 
-    def leave_result(self, destination):
-        if destination == "gameplay":
+    def leave_result(self, destination, level_id=None):
+        if destination == "gameplay" and level_id is None:
             self.restart_level()
         else:
-            self.show(destination)
+            self.show(destination, level_id)
         self.result_input_until = pg.time.get_ticks() + 180
 
     def viewport(self):

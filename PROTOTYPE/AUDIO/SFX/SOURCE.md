@@ -42,4 +42,4 @@ Register a shared cue in `CUE_VOLUMES`, install its WAV under `SFX/official/`, a
 
 Master, SFX, and music gains are independent. `AudioManager.set_volumes()` and **M** persist preferences in the local `data/audio.json` sidecar. The current menus expose mute via **M**. Missing WAVs, optional music, or an unavailable mixer leave gameplay running.
 
-Run `python PROTOTYPE/verify.py` for automatic coverage and `python PROTOTYPE/main.py` for interactive play. Levels 2–5 are still planned. Future-level audio is tested through a second scene factory and a different document count.
+Run `python PROTOTYPE/verify.py` for automatic coverage and `python PROTOTYPE/main.py` for interactive play. Senate Hall and Parking Lot share the same audio hooks. The suite exercises future-level audio through a second scene factory and a different document count.

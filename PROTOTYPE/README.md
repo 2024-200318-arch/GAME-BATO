@@ -51,7 +51,7 @@ Sprinting emits a world-space footstep about every 0.20 seconds while the player
 
 A captor pauses for 0.15 seconds after hearing the first step, then investigates the last heard position for up to 3 seconds at 100 world pixels per second. A new audible step updates the target. The cone stays yellow until visual confirmation starts a chase. The captor then returns to a reachable patrol dot when the investigation expires. In `level_data.py`, `SHOW_NOISE_WAVES` controls the fading floor rings. F3 shows hearing range, current noise, the last sound gain, and the investigation timer. Sprint hearing works with muted audio or without a mixer device.
 
-Both kinds of successful escape clear Senate Hall and make Parking Lot available as Coming Soon. The results screen shows **PERFECT** for a 3/3 escape, **SUCCESS** for a 1/3 or 2/3 escape, and **FAILED** after capture. Only escape results enable Next. Press Enter or Space to skip the results reveal. Menu returns to level select and Retry starts a fresh attempt.
+Both kinds of successful escape clear Senate Hall and unlock Parking Lot. The results screen shows **PERFECT** for a 3/3 escape, **SUCCESS** for a 1/3 or 2/3 escape, and **FAILED** after capture. Only escape results enable Next. Press Enter or Space to skip the results reveal. Menu returns to level select and Retry starts a fresh attempt.
 
 The screen displays Guard, Time, and Documents independently, with the actual time and page count. Escaping earns the Guard point even after detection. The Time point requires under 30 seconds of active gameplay, and the Documents point requires all four pages. Pause, Bag, story, capture animation, and escape animation time are excluded.
 

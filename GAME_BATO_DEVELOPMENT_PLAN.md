@@ -11,7 +11,7 @@ Start → Level Select → Senate Hall story → Gameplay → Use the exit → E
 | Level | Scope |
 | --- | --- |
 | Senate Hall | Playable first-level prototype |
-| Parking Lot | Next playable level. The blueprint is present and the level is marked Coming Soon after any successful escape |
+| Parking Lot | Playable after a Senate Hall escape |
 | Records Archive | Reserved |
 | Committee Wing | Reserved |
 | Service Exit | Reserved |
@@ -43,7 +43,8 @@ The four document IDs now lead to West Storage, Records Archive, Administrative 
 - [ ] Final landing, level-map, and storyline artwork is missing. Temporary layouts are functional.
 - [ ] Manual review of animation alignment, camera feel, and UI readability across supported desktops remains.
 - [ ] Verify graphical play on macOS, including a clean install and a full keyboard and mouse pass.
-- [ ] Build and verify Parking Lot gameplay, then develop the three reserved levels.
+- [x] Build and verify Parking Lot gameplay.
+- [ ] Develop the three reserved levels.
 - [x] Play the shared mission-start cue and lower the Senate Hall music while it plays.
 - [x] Use the 19-cue shared audio library for mission, movement, interface, and result feedback. See the [audio manifest](PROTOTYPE/AUDIO/SFX/SOURCE.md).
 - [x] Use shared menu, stealth, and chase themes with transitions for pause and results. See the [music manifest](PROTOTYPE/AUDIO/BGM/SOURCE.md).
@@ -54,7 +55,7 @@ Use one issue per deliverable, search existing issues first, and put acceptance 
 
 | Priority | Area | Proposed issue and acceptance checks |
 | --- | --- | --- |
-| High | Level design | **Build Parking Lot from the approved blueprint.** Add playable bounds, collision, a spawn, navigable guard and escape routes, and progression checks. |
+| High | Level design | **Build Records Archive.** Use the supplied map and character artwork to add playable geometry and progression. |
 | High | QA | **Verify a clean macOS installation.** Launch from a clean checkout, collect all four pages, confirm input and resizing, and record the tested OS and Python versions. |
 | Medium | UI and assets | **Replace temporary title, level-map, and story layouts.** Integrate approved art and verify click hitboxes, keyboard navigation, and readability across supported sizes. |
 | Medium | Player and captor | **Review directional animation alignment.** Verify cardinal and diagonal fallbacks, world-depth sorting, frame anchors, and pause and retry transitions. |

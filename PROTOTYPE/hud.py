@@ -36,8 +36,8 @@ class HUDArt:
             highlight.fill((18, 13, 8), special_flags=pg.BLEND_RGB_ADD)
             pressed = pg.transform.smoothscale(highlight, (normal.get_width() - 4, normal.get_height() - 4))
             self.buttons[action] = normal, highlight, pressed
-        self.folder = icon((1745, 480, 355, 244), (96, 75))
-        self.grayscale_folder = pg.transform.grayscale(self.folder)
+        self.folder = icon((1745, 480, 355, 244), (96, 75)).convert_alpha()
+        self.grayscale_folder = pg.transform.grayscale(self.folder).convert_alpha()
         self.controls = ControlArt(art)
 
 

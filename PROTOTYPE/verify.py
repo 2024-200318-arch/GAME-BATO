@@ -390,10 +390,13 @@ def verify_vision(app):
         assert app.art.load(f"CAPTORS/VISION/{filename}").get_size() == (512, 512)
         target.fill((0, 0, 0, 0))
         app.vision.draw(target, (210, 210), origin, 0, state, (blocker,))
-        assert target.get_at((250, 210)) == color
+        near = target.get_at((250, 210))
+        far = target.get_at((310, 255))
+        edge = target.get_at((352, 276))
+        assert near[:3] == color[:3] and far[:3] == color[:3]
+        assert near.a > far.a > edge.a > 0, (state, near.a, far.a, edge.a)
         assert target.get_at((280, 210)).a == 0  # Inside the obstacle
         assert target.get_at((310, 210)).a == 0  # Its shadow
-        assert target.get_at((310, 255)) == color
 
 
 def verify_document_art(app):
@@ -1048,7 +1051,7 @@ def verify_successful_exits(app, save, key, mouse):
         (3, 20_000, (True, True, False)),
         (4, 35_000, (True, False, True)),
     ):
-        app.show("gameplay")
+        app.show("gameplay", "senate_hall")
         hall = app.scene
         key(pg.K_e)
         assert hall.result is None  # The exit still has an interaction radius.
@@ -1088,19 +1091,20 @@ def verify_successful_exits(app, save, key, mouse):
             if count == 1:
                 assert scene.result.precise_time == "00:05.19" and scene.result.qualification_score == 2
                 key(pg.K_RETURN)
-                assert scene.feedback_until > scene.elapsed and app.scene is scene
-                next_point = scene.buttons[2][2].center
-                scene.feedback_until = 0
-                mouse(pg.MOUSEBUTTONDOWN, next_point)
-                mouse(pg.MOUSEBUTTONUP, next_point)
-                assert scene.feedback_until > scene.elapsed
-            key(pg.K_ESCAPE)
+                assert isinstance(app.scene, Hall) and app.scene.level_id == "parking_lot"
+                pg.time.wait(185)
+                app.show("select")
+            else:
+                key(pg.K_ESCAPE)
             assert app.scene.name == "select"
         assert app.completed and read_progress(save).completed
         pg.time.wait(185)
         if count == 1:
             mouse(pg.MOUSEBUTTONDOWN, app.scene.buttons[1][2].center)
-            assert app.scene.feedback == "Coming Soon."
+            while getattr(app.scene, "name", None) == "select" and app.scene.crawling_to is not None:
+                app.scene.update(0.05)
+            assert isinstance(app.scene, Hall) and app.scene.level_id == "parking_lot"
+            app.show("select")
     assert read_progress(save) == LevelProgress(True, False, 2, 5.19, 4)
 
 
@@ -1144,23 +1148,17 @@ def verify_results(app, save, result, key, mouse):
     key(pg.K_RETURN)  # A held confirm key can skip once.
     assert not scene.feedback_until
     app.handle(pg.event.Event(pg.KEYUP, key=pg.K_RETURN))
-    key(pg.K_SPACE)
-    assert app.scene is scene and scene.feedback_until > scene.elapsed
 
     for size in ((960, 640), (1280, 570), (580, 850)):
         app.window = pg.display.set_mode(size, pg.RESIZABLE)
         for index, (_, _, button) in enumerate(scene.buttons):
             mouse(pg.MOUSEMOTION, button.center)
             assert scene.hovered == index
-        point = scene.buttons[2][2].center
-        mouse(pg.MOUSEBUTTONDOWN, point)
-        mouse(pg.MOUSEBUTTONUP, point)
-        assert app.scene is scene and scene.feedback_until > scene.elapsed
     key(pg.K_LEFT)
     assert scene.index == 1
     key(pg.K_SPACE)
     retry = app.scene
-    assert isinstance(retry, Hall) and retry.result is None and retry.elapsed == 0
+    assert isinstance(retry, Hall) and retry.level_id == "senate_hall" and retry.result is None and retry.elapsed == 0
     assert retry.player.position == pg.Vector2(data.SPAWN)
     assert retry.guard.position == pg.Vector2(data.GUARD_SPAWN) and retry.guard.state == "idle"
     assert not retry.pages and retry.sprint.state == SprintState.READY and retry.sprint.fill == 1
@@ -1221,10 +1219,267 @@ def verify_results(app, save, result, key, mouse):
     point = disabled.buttons[2][2].center
     mouse(pg.MOUSEBUTTONDOWN, point)
     mouse(pg.MOUSEBUTTONUP, point)
-    assert app.scene is disabled and disabled.feedback_until > disabled.elapsed
+    assert isinstance(app.scene, Hall) and app.scene.level_id == "parking_lot"
+    pg.time.wait(185)
     app.save_path = normal_path
     app.progress = app.saved_progress = read_progress(normal_path)
     app.show("select")
+
+
+def verify_level_2(app, key, mouse):
+    """Verify Level 2 (Parking Lot) map, collisions, 6-room fog, pickups, 2 guards, and flow."""
+    app.show("select")
+    assert app.completed and app.scene.is_level_unlocked(1)
+    mouse(pg.MOUSEBUTTONDOWN, app.scene.buttons[1][2].center)
+    assert app.scene.crawling_to == 1
+    while getattr(app.scene, "name", None) == "select" and app.scene.crawling_to is not None:
+        app.scene.update(0.05)
+    hall = app.scene
+    assert isinstance(hall, Hall) and hall.level_id == "parking_lot"
+    assert app.audio.music_state is MusicState.GAMEPLAY and app.audio.intro is not None
+    assert hall.map is not None and hall.map.get_size() == data.PARKING_SIZE
+    assert hall.player.position == pg.Vector2(data.PARKING_SPAWN)
+    assert len(hall.guards) == 2 and len(hall.rooms) == 6
+    assert len(hall.config.pages) == 4
+
+    # 1. 6-Room Fog-of-War: spawn room (senate_entrance) starts revealed, other 5 rooms start opaque.
+    room_index = {room.name: i for i, room in enumerate(hall.rooms)}
+    spawn_idx = room_index["senate_entrance"]
+    assert hall.room_alphas[spawn_idx] == 0.0
+    for name, idx in room_index.items():
+        if name != "senate_entrance":
+            assert hall.room_alphas[idx] == 255.0
+
+    # Walk out of spawn room through its doorway into the right driving lane -> spawn room fades to 255.
+    hall.guards[0].position.update(278, 214)
+    hall.guards[1].position.update(278, 636)
+    hall.player.position.update(1140, 613)
+    hall.update(0.02, Keys((pg.K_a,)))
+    assert hall.player.position.x < 1140, "Spawn room doorway must be cleanly walkable"
+    hall.player.position.update(1070, 613)
+    hall.update(data.ROOM_FADE_SECONDS / 2, Keys())
+    assert 0.0 < hall.room_alphas[spawn_idx] < 255.0
+    hall.update(data.ROOM_FADE_SECONDS, Keys())
+    assert hall.room_alphas[spawn_idx] == 255.0
+
+    # Enter Breakroom doorway -> smoothly fades from 255 to 0, frozen when paused.
+    break_idx = room_index["breakroom"]
+    hall.player.position.update(1130, 426)
+    hall.update(data.ROOM_FADE_SECONDS / 2, Keys())
+    mid_alpha = hall.room_alphas[break_idx]
+    assert 0.0 < mid_alpha < 255.0
+    key(pg.K_ESCAPE)
+    hall.update(1.0, Keys())
+    assert hall.room_alphas[break_idx] == mid_alpha
+    key(pg.K_ESCAPE)
+    hall.update(data.ROOM_FADE_SECONDS, Keys())
+    assert hall.room_alphas[break_idx] == 0.0
+    app.draw()
+
+    # 2. Sealed top-row decorative rooms, pillars, and parked cars block movement; aisles stay navigable.
+    top_test = pg.Vector2(278, 200)
+    advance(top_test, pg.Vector2(0, -120), hall.solids)
+    assert top_test.y >= 190, "Decorative top-row rooms must be sealed as solid walls"
+
+    pillar_test = pg.Vector2(320, 280)
+    advance(pillar_test, pg.Vector2(80, 0), hall.solids)
+    assert pillar_test.x < 345, "Concrete pillars must block feet-level movement"
+
+    car_test = pg.Vector2(470, 224)
+    advance(car_test, pg.Vector2(0, 80), hall.solids)
+    assert car_test.y < 248, "Parked cars must block feet-level movement"
+
+    aisle_test = pg.Vector2(278, 344)
+    advance(aisle_test, pg.Vector2(792, 0), hall.solids)
+    assert abs(aisle_test.x - 1070) < 1.0, "Horizontal aisle between car rows must be smoothly navigable"
+
+    # Walk cleanly through every one of the 6 room doorways.
+    for door_start, step in (
+        ((220, 294), (-80, 0)),   # Generator
+        ((225, 440), (-80, 0)),   # Caged Storage
+        ((225, 613), (-80, 0)),   # Janitor
+        ((1106, 282), (80, 0)),   # Box Storage
+        ((1106, 426), (80, 0)),   # Breakroom
+        ((1106, 613), (80, 0)),   # Senate Entrance
+    ):
+        probe = pg.Vector2(door_start)
+        advance(probe, pg.Vector2(step), hall.solids)
+        assert abs(probe.x - (door_start[0] + step[0])) < 1.0, (door_start, probe)
+
+    # 3. Vision obstruction by room walls, pillars, and parked cars.
+    assert not can_see(pg.Vector2(278, 280), 0, pg.Vector2(450, 280), hall.solids), "Pillar must block vision"
+    assert not can_see(pg.Vector2(470, 220), 90, pg.Vector2(470, 340), hall.solids), "Parked car must block vision"
+    assert not can_see(pg.Vector2(1070, 665), 0, pg.Vector2(1210, 665), hall.solids), "Room wall must block vision"
+    assert can_see(pg.Vector2(278, 214), 90, pg.Vector2(278, 350), hall.solids), "Driving lane must allow sight"
+
+    # 4. Guard Dog (left lane) & Guard (right lane): 4-dir sprites, 4 red dots, patrol, chase, A*, de-aggro, Retry.
+    fresh = Hall(app, level_id="parking_lot")
+    assert fresh.dog is not None and fresh.dog.is_dog and fresh.dog is fresh.guards[1]
+    assert fresh.dog_sprites is not None and set(fresh.dog_sprites) == {"down", "left", "right", "up"}
+    for sprite in fresh.dog_sprites.values():
+        assert sprite.get_at((0, 0)).a == 0
+    assert data.WALK_SPEED < data.DOG_CHASE_SPEED < data.RUN_SPEED
+    assert len(fresh.dog.forward_lane_dots()) == 4
+    assert len(fresh.guard.forward_lane_dots()) == 4
+
+    # Linear vertical patrol along left & right driving lanes with trot bob while moving.
+    fresh.player.position.update(1226, 668)
+    starts = [g.position.copy() for g in fresh.guards]
+    saw_bob = False
+    for _ in range(180):
+        fresh.update(1 / 60, Keys())
+        if fresh.dog.bob_offset > 0:
+            saw_bob = True
+    assert saw_bob, "Guard Dog must show subtle vertical trot bob while moving"
+    assert abs(fresh.dog.position.x - 278) < 1.0 and fresh.dog.position.distance_to(starts[1]) > 40
+    assert abs(fresh.guard.position.x - 1070) < 1.0 and fresh.guard.position.distance_to(starts[0]) > 40
+
+    # Right-lane guard return routing from inside a side room back to patrol.
+    fresh.guard.position.update(1200, 426)
+    fresh.guard.state = "chase"
+    fresh.guard.last_seen = fresh.guard.position.copy()
+    fresh.update(data.LOST_SIGHT_SECONDS + 0.05, Keys())
+    assert fresh.guard.state == "return"
+    for _ in range(300):
+        fresh.update(1 / 60, Keys())
+    assert fresh.guard.position.x < 1120 and fresh.guard.state in ("idle", "patrol")
+
+    # Guard Dog fast alert -> CHASE with A* around parked cars -> SEARCH/sniff -> RETURN to left lane.
+    chase_lot = Hall(app, level_id="parking_lot")
+    dog = chase_lot.dog
+    chase_lot.guard.position.update(1070, 224)
+    dog.position.update(278, 420)
+    dog.vision_heading = 270
+    dog.state = "patrol"
+    chase_lot.player.position.update(278, 300)
+    chase_lot.update(0.02, Keys())
+    assert dog.state == "suspicious" and dog.vision_state == "suspicious"
+    chase_lot.update(data.DOG_ALERT_SECONDS + 0.02, Keys())
+    assert dog.state == "chase" and dog.vision_state == "chase"
+    # Verify A* path navigates cleanly around parked cars/pillars between left lane and center lane.
+    astar = chase_lot.nav_grid.find_path((278, 280), (656, 280))
+    assert len(astar) >= 3 and all(body(pt).collidelist(chase_lot.solids) < 0 for pt in astar)
+    # Player ducks out of sight into Generator Room -> dog sprints to last_seen, pauses in search, then returns.
+    chase_lot.player.position.update(120, 292)
+    saw_search = saw_return = False
+    for _ in range(540):
+        chase_lot.update(1 / 60, Keys())
+        if dog.state == "search":
+            saw_search = True
+        elif dog.state == "return":
+            saw_return = True
+        elif saw_return and dog.state in ("idle", "patrol") and abs(dog.position.x - 278) < 2:
+            break
+    assert saw_search, "Guard Dog must pause to search/sniff at last known position after losing sight"
+    assert saw_return, "Guard Dog must navigate back to left-lane patrol after search"
+    assert abs(dog.position.x - 278) < 2 and dog.state in ("idle", "patrol")
+
+    # 5. Collect all 4 TOP SECRET pickups across left & right rooms and escape at the top-center barrier gate.
+    app.show("gameplay", "parking_lot")
+    lot = app.scene
+    for idx, (pid, point) in enumerate(data.PARKING_PAGES.items(), start=1):
+        lot.player.position.update(point)
+        lot.update(0.02, Keys())
+        assert pid in lot.pages
+        assert lot.hud.folder.target == idx / 4
+    lot.player.position.update(data.PARKING_EXIT)
+    assert lot.near_exit
+    key(pg.K_e)
+    assert lot.outcome == "victory"
+    lot.update(app.art.duration("victory") + 0.1, Keys())
+    res = app.scene
+    assert res.name == "perfect" and res.result.level_id == "parking_lot"
+    res.update(res.finish)
+    # Next on Level 2 displays Coming Soon (Level 3 not yet built), and Retry restarts Level 2.
+    next_pt = res.buttons[2][2].center
+    mouse(pg.MOUSEBUTTONDOWN, next_pt)
+    mouse(pg.MOUSEBUTTONUP, next_pt)
+    assert app.scene is res and res.feedback_until > res.elapsed
+    retry_pt = res.buttons[1][2].center
+    mouse(pg.MOUSEBUTTONDOWN, retry_pt)
+    mouse(pg.MOUSEBUTTONUP, retry_pt)
+    assert isinstance(app.scene, Hall) and app.scene.level_id == "parking_lot"
+    pg.time.wait(185)
+
+    # 6. Captor contact with Guard Dog triggers FAILED, and Retry resets dog position/state/timers.
+    lot2 = app.scene
+    lot2.dog.state = "chase"
+    lot2.dog.position.update(450, 344)
+    lot2.player.position.update(lot2.dog.position)
+    lot2.update(0.02, Keys())
+    assert lot2.outcome == "caught" and lot2.captor is lot2.dog
+    lot2.update(app.art.duration("caught") + 0.1, Keys())
+    failed = app.scene
+    assert failed.name == "failed" and failed.result.level_id == "parking_lot"
+    failed.update(failed.finish)
+    retry_failed = failed.buttons[1][2].center
+    mouse(pg.MOUSEBUTTONDOWN, retry_failed)
+    mouse(pg.MOUSEBUTTONUP, retry_failed)
+    restarted_lot = app.scene
+    assert isinstance(restarted_lot, Hall) and restarted_lot.level_id == "parking_lot"
+    assert restarted_lot.dog.position == pg.Vector2(data.PARKING_DOG_SPAWN)
+    assert restarted_lot.dog.state == "idle" and restarted_lot.dog.vision_heading == 270
+    assert restarted_lot.dog.search_timer == 0.0 and not restarted_lot.dog.chase_path
+    app.show("select")
+    pg.time.wait(185)
+
+
+def verify_ui_transparency(app):
+    """Ensure no per-pixel SRCALPHA UI surface uses surface-level set_alpha() (macOS black-box bug)."""
+    from menus import Menu
+    from results_art import ResultsArt
+
+    def assert_clean_srcalpha(surface, name):
+        assert surface is not None, name
+        assert bool(surface.get_flags() & pg.SRCALPHA), f"{name} missing SRCALPHA"
+        assert surface.get_alpha() in (None, 255), f"{name} has surface alpha {surface.get_alpha()} with SRCALPHA"
+        assert surface.get_at((0, 0)).a == 0, f"{name} corner not transparent: {surface.get_at((0, 0))}"
+
+    assert app.canvas.get_masks()[3] == 0, "Main logical canvas must be pure opaque RGB (zero alpha mask)"
+
+    for action, variants in app.hud_art.buttons.items():
+        for idx, surf in enumerate(variants):
+            assert_clean_srcalpha(surf, f"hud.{action}[{idx}]")
+    assert_clean_srcalpha(app.hud_art.folder, "hud.folder")
+    assert_clean_srcalpha(app.hud_art.grayscale_folder, "hud.grayscale_folder")
+    for key_name, frames in app.hud_art.controls.keys.items():
+        for idx, surf in enumerate(frames):
+            assert_clean_srcalpha(surf, f"controls.{key_name}[{idx}]")
+    for idx, surf in enumerate(app.hud_art.controls.cooldown_keys):
+        assert_clean_srcalpha(surf, f"controls.cooldown_Shift[{idx}]")
+
+    for captured in (False, True):
+        r_art = ResultsArt(app.art, app.canvas.get_size(), captured=captured)
+        for surf_name, surf in (
+            ("button_glow", r_art.button_glow),
+            ("retry_glow", r_art.retry_glow),
+            ("achievement_glow", r_art.achievement_glow),
+            ("character_glow", r_art.character_glow),
+            ("disabled_next", r_art.disabled_next),
+            ("panel", r_art.panel),
+        ):
+            assert_clean_srcalpha(surf, f"results({captured}).{surf_name}")
+        for idx, surf in enumerate((*r_art.buttons, *r_art.hover_buttons, *r_art.pressed_buttons)):
+            assert_clean_srcalpha(surf, f"results({captured}).button_variant[{idx}]")
+
+    # Render PERFECT results with Retry hovered and Next featured; ensure glow corners never turn black!
+    previous = app.scene
+    res = LevelResult("senate_hall", 20.67, frozenset(data.PAGES), frozenset(data.PAGES), False)
+    app.show_result(res)
+    scene = app.scene
+    scene.update(scene.finish + 0.15)
+    scene.hovered = 1
+    scene.draw(app.canvas)
+    for btn_idx in (1, 2):
+        rect = scene.buttons[btn_idx][2]
+        corner = app.canvas.get_at((rect.centerx - 64, rect.y + 49 - 64))
+        assert corner.g > 35 and corner.b > 35, f"Black rectangular glow artifact behind button {btn_idx}: {corner}"
+
+    for menu_name in ("landing", "select", "story"):
+        m = Menu(app, menu_name)
+        m.update(0.25)
+        m.draw(app.canvas)
+    app.scene = previous
 
 
 def verify(save):
@@ -1241,6 +1496,7 @@ def verify(save):
     verify_patrol_route(app)
     verify_level_layout(app)
     verify_hearing(app)
+    verify_ui_transparency(app)
 
     def key(value):
         app.handle(pg.event.Event(pg.KEYDOWN, key=value))
@@ -1412,8 +1668,7 @@ def verify(save):
     assert result.documents_collected == 4 and result.elapsed_seconds == hall.elapsed
     verify_results(app, save, result, key, mouse)
     assert app.completed and app.scene.name == "select"
-    click(1)
-    assert app.scene.feedback == "Coming Soon."
+    verify_level_2(app, key, mouse)
     assert read_progress(save).perfect
     restarted = App(save)
     assert restarted.completed
