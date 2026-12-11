@@ -14,8 +14,8 @@ MUSIC_DUCK = .35
 MUSIC_RESTORE_SECONDS = .35
 AUDIBLE_DISTANCE = 460
 CUE_VOLUMES = {
-    "footstep_stealth": .20,
-    "footstep_sprint": .65,
+    "footstep_stealth": .65,
+    "footstep_sprint": 1.0,
     "sprint_exhausted": .30,
     "player_caught": .80,
     "captor_suspicious": .55,
